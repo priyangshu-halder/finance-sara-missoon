@@ -1,14 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import Decimal from "decimal.js";
 import {
   Wallet,
   PlusCircle,
   Search,
   Filter,
-  Percent,
-  Eye,
   CheckCircle2,
   AlertTriangle,
   X,
@@ -17,8 +16,18 @@ import {
   Calendar,
   Check,
   Clock,
-  ArrowRight,
+  Printer,
+  FileText,
+  User,
+  ShieldCheck,
+  Award,
+  ChevronRight,
+  DollarSign,
   TrendingUp,
+  RefreshCw,
+  ArrowRight,
+  Layers,
+  Settings,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -60,14 +69,14 @@ interface DepositProductItem {
   id: string;
   code: string;
   name: string;
-  productType: "FD" | "RD";
+  productType: "FD" | "RD" | string;
   interestRate: string;
-  interestMethod: string;
+  interestMethod?: string;
   termMonths: number;
-  minPrincipal: string;
-  maxPrincipal: string;
-  prematurePenaltyRate: string;
-  installmentFrequency: string;
+  minPrincipal?: string;
+  maxPrincipal?: string;
+  prematurePenaltyRate?: string;
+  installmentFrequency?: string;
   status: string;
 }
 
@@ -102,6 +111,8 @@ interface TermDepositAccountItem {
   maturityDate: string;
   projectedMaturityValue: string;
   payoutInstruction: string;
+  nomineeName?: string | null;
+  nomineeRelation?: string | null;
   status: string;
   closureDate?: string | null;
   closureAmount?: string | null;
@@ -111,6 +122,15 @@ interface TermDepositAccountItem {
   rdInstallments?: RdInstallmentItem[];
   interestPostings?: InterestPostingItem[];
   _count?: { rdInstallments: number; interestPostings: number };
+}
+
+interface CompanyInfo {
+  companyName: string;
+  companyLogo?: string | null;
+  companyAddress?: string;
+  phoneNumber?: string;
+  officialEmail?: string;
+  companyRegistrationDetails?: string;
 }
 
 interface DepositsClientProps {
@@ -126,138 +146,268 @@ interface DepositsClientProps {
   savingsAccounts: SavingsAccountOption[];
   customers: CustomerItem[];
   cashAccounts: CashAccountItem[];
+  companyInfo: CompanyInfo;
   currentUserRole: string;
+}
+
+function computeMaturityDate(depositDate: string, termMonths: number): string {
+  const parts = depositDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => isNaN(n))) return depositDate;
+  const [year, month, day] = parts;
+  const months = termMonths > 0 ? termMonths : 1;
+  const targetYear = year + Math.floor((month - 1 + months) / 12);
+  const targetMonth = ((month - 1 + months) % 12) + 1;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+  const clampedDay = Math.min(day, maxDay);
+  return `${targetYear}-${String(targetMonth).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
+function computeMonthsBetween(startDate: string, endDate: string): number {
+  const s = startDate.split("-").map(Number);
+  const e = endDate.split("-").map(Number);
+  if (s.length !== 3 || e.length !== 3 || s.some(isNaN) || e.some(isNaN)) return 12;
+  const diff = (e[0] - s[0]) * 12 + (e[1] - s[1]);
+  return diff > 0 ? diff : 1;
+}
+
+function numberToWords(num: number): string {
+  if (isNaN(num) || num <= 0) return "Zero Rupees Only";
+  const a = [
+    "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+    "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"
+  ];
+  const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+
+  function inWords(n: number): string {
+    if (n < 20) return a[n];
+    if (n < 100) return b[Math.floor(n / 10)] + (n % 10 !== 0 ? " " + a[n % 10] : "");
+    if (n < 1000) return a[Math.floor(n / 100)] + " Hundred" + (n % 100 !== 0 ? " and " + inWords(n % 100) : "");
+    if (n < 100000) return inWords(Math.floor(n / 1000)) + " Thousand" + (n % 1000 !== 0 ? " " + inWords(n % 1000) : "");
+    if (n < 10000000) return inWords(Math.floor(n / 100000)) + " Lakh" + (n % 100000 !== 0 ? " " + inWords(n % 100000) : "");
+    return inWords(Math.floor(n / 10000000)) + " Crore" + (n % 10000000 !== 0 ? " " + inWords(n % 10000000) : "");
+  }
+
+  const integerPart = Math.floor(num);
+  return inWords(integerPart) + " Rupees Only";
 }
 
 export function DepositsClient({
   summary,
-  products,
+  products: initialProducts,
   accounts,
   savingsAccounts,
   customers,
   cashAccounts,
+  companyInfo,
+  currentUserRole,
 }: DepositsClientProps) {
   const router = useRouter();
 
-  const [activeTab, setActiveTab] = useState<"ACCOUNTS" | "PRODUCTS">("ACCOUNTS");
-  const [searchTerm, setSearchTerm] = useState("");
-  const [productTypeFilter, setProductTypeFilter] = useState("ALL");
-  const [statusFilter, setStatusFilter] = useState("ALL");
+  // Keep state for deposit products/schemes
+  const [productsList, setProductsList] = useState<DepositProductItem[]>(initialProducts);
 
-  // Modals state
-  const [isProductModal, setIsProductModal] = useState(false);
-  const [isOpenAccountModal, setIsOpenAccountModal] = useState(false);
-  const [isDetailModal, setIsDetailModal] = useState(false);
-  const [isPayInstallmentModal, setIsPayInstallmentModal] = useState(false);
-  const [isInterestModal, setIsInterestModal] = useState(false);
-  const [isPayoutModal, setIsPayoutModal] = useState(false);
-  const [isPrematureCloseModal, setIsPrematureCloseModal] = useState(false);
+  // Exactly 3 tabs: RD, FD, withdraw
+  const [activeTab, setActiveTab] = useState<"RD" | "FD" | "withdraw">("RD");
 
-  // Selected entities
-  const [selectedAccount, setSelectedAccount] = useState<TermDepositAccountItem | null>(null);
-  const [detailedAccount, setDetailedAccount] = useState<TermDepositAccountItem | null>(null);
-  const [selectedInstallment, setSelectedInstallment] = useState<RdInstallmentItem | null>(null);
-
-  // Forms
-  const [productForm, setProductForm] = useState({
-    code: `DEP-${Date.now().toString().slice(-4)}`,
-    name: "Fixed Deposit 12M",
-    productType: "FD" as "FD" | "RD",
-    interestRate: "7.5000",
-    interestMethod: "SIMPLE",
-    termMonths: 12,
-    minPrincipal: "5000.0000",
-    maxPrincipal: "1000000.0000",
-    prematurePenaltyRate: "1.0000",
-    installmentFrequency: "MONTHLY",
-  });
-
-  const [openForm, setOpenForm] = useState({
-    customerId: customers[0]?.id || "",
-    productId: products[0]?.id || "",
-    accountNumber: `TD-${Date.now().toString().slice(-6)}`,
-    principal: "10000.0000",
-    depositDate: new Date().toISOString().slice(0, 10),
-    payoutInstruction: "PAYOUT_TO_SAVINGS",
-    cashAccountId: cashAccounts[0]?.id || "",
-  });
-
-  const [installmentForm, setInstallmentForm] = useState({
-    installmentNumber: 1,
-    amount: "0.0000",
-    transactionRef: `RD-INST-${Date.now().toString().slice(-6)}`,
-    cashAccountId: cashAccounts[0]?.id || "",
-  });
-
-  const [interestForm, setInterestForm] = useState({
-    accrualPeriod: new Date().toISOString().slice(0, 7),
-    calculationDate: new Date().toISOString().slice(0, 10),
-  });
-
-  const [payoutForm, setPayoutForm] = useState({
-    savingsAccountId: "",
-    cashAccountId: cashAccounts[0]?.id || "",
-    payoutDate: new Date().toISOString().slice(0, 10),
-  });
-
-  const [prematureForm, setPrematureForm] = useState({
-    closureDate: new Date().toISOString().slice(0, 10),
-    cashAccountId: cashAccounts[0]?.id || "",
-    reason: "",
-  });
-
-  // Loading & message states
+  // Loading & status banners
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const filteredAccounts = accounts.filter((acc) => {
-    const matchesSearch =
-      acc.accountNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      acc.customer.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      acc.product.name.toLowerCase().includes(searchTerm.toLowerCase());
+  // ----------------------------------------------------
+  // TAB 1: RECURRING DEPOSIT (RD) STATE
+  // ----------------------------------------------------
+  const [rdCustomerSearch, setRdCustomerSearch] = useState("");
+  const [rdFilterStatus, setRdFilterStatus] = useState<"ALL" | "WITH_RD" | "WITHOUT_RD">("ALL");
+  const [selectedRdCustomer, setSelectedRdCustomer] = useState<CustomerItem | null>(null);
+  const [selectedRdAccountId, setSelectedRdAccountId] = useState<string | null>(null);
+  const [showIssueNewRdForm, setShowIssueNewRdForm] = useState(false);
 
-    const matchesType = productTypeFilter === "ALL" || acc.product.productType === productTypeFilter;
-    const matchesStatus = statusFilter === "ALL" || acc.status === statusFilter;
-    return matchesSearch && matchesType && matchesStatus;
+  // New RD Issue Form state
+  const rdProducts = useMemo(() => {
+    return productsList.filter((p) => p.productType === "RD" || p.productType === "RECURRING_DEPOSIT");
+  }, [productsList]);
+
+  const [newRdForm, setNewRdForm] = useState({
+    monthlyDeposit: "1000",
+    termMonths: 12,
+    startDate: new Date().toISOString().slice(0, 10),
   });
 
-  const loadAccountDetails = async (accountId: string) => {
-    try {
-      setIsLoading(true);
-      setErrorMsg(null);
-      const res = await fetch(`/api/term-deposits/accounts/${accountId}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to load account details");
-      }
-      setDetailedAccount(data);
-      setIsDetailModal(true);
-    } catch (err: unknown) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setIsLoading(false);
-    }
+  // RD Installment Customization in Table (maker custom inputs per row)
+  const [customDates, setCustomDates] = useState<Record<number, string>>({});
+  const [customAmounts, setCustomAmounts] = useState<Record<number, string>>({});
+
+  // RD Closing bar state
+  const [rdClosingAmount, setRdClosingAmount] = useState("");
+  const [rdClosingDate, setRdClosingDate] = useState(new Date().toISOString().slice(0, 10));
+  const [rdClosingDestination, setRdClosingDestination] = useState<"CASH" | "SAVINGS">("CASH");
+  const [rdClosingSavingsId, setRdClosingSavingsId] = useState("");
+  const [rdClosingCashId, setRdClosingCashId] = useState(cashAccounts[0]?.id || "");
+
+  // ----------------------------------------------------
+  // TAB 2: FIXED DEPOSIT (FD) CERTIFICATE STATE
+  // ----------------------------------------------------
+  const [fdCustomerSearch, setFdCustomerSearch] = useState("");
+  const [selectedFdCustomer, setSelectedFdCustomer] = useState<CustomerItem | null>(null);
+  const [selectedFdAccountId, setSelectedFdAccountId] = useState<string | null>(null);
+  const [isFdApproved, setIsFdApproved] = useState(false);
+
+  const fdProducts = useMemo(() => {
+    return productsList.filter((p) => p.productType === "FD" || p.productType === "FIXED_DEPOSIT");
+  }, [productsList]);
+
+  const getDefaultFdForm = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      principalAmount: "50000",
+      termMonths: 12,
+      maturityAmount: "50000",
+      nomineeName: "",
+      nomineeRelation: "Spouse",
+      depositDate: today,
+      maturityDate: computeMaturityDate(today, 12),
+      cashAccountId: cashAccounts[0]?.id || "",
+    };
   };
 
-  const handleCreateProduct = async (e: React.FormEvent) => {
+  // Manual FD Certificate inputs (capital, time period, and maturity amount are all manually controlled)
+  const [fdCertForm, setFdCertForm] = useState(getDefaultFdForm);
+
+  const handleFdTermChange = (monthsVal: string) => {
+    const m = Math.max(1, parseInt(monthsVal, 10) || 1);
+    setFdCertForm((prev) => ({
+      ...prev,
+      termMonths: m,
+      maturityDate: computeMaturityDate(prev.depositDate, m),
+    }));
+  };
+
+  const handleFdDepositDateChange = (dateVal: string) => {
+    setFdCertForm((prev) => ({
+      ...prev,
+      depositDate: dateVal,
+      maturityDate: dateVal ? computeMaturityDate(dateVal, prev.termMonths) : prev.maturityDate,
+    }));
+  };
+
+  // RD Scheme Management Modal State
+  const [isSchemeModalOpen, setIsSchemeModalOpen] = useState(false);
+  const [editingScheme, setEditingScheme] = useState<DepositProductItem | null>(null);
+  const [schemeForm, setSchemeForm] = useState({
+    name: "",
+    code: "",
+    productType: "RD" as "FD" | "RD",
+    interestRate: "7.00",
+    interestMethod: "SIMPLE",
+    termMonths: 12,
+    minPrincipal: "100",
+    maxPrincipal: "1000000",
+    prematurePenaltyRate: "1.00",
+    installmentFrequency: "MONTHLY",
+    status: "ACTIVE",
+  });
+
+  const openCreateSchemeModal = (type: "FD" | "RD" = "RD") => {
+    setEditingScheme(null);
+    setSchemeForm({
+      name: "Standard Recurring Deposit",
+      code: `${type}-${Date.now().toString().slice(-6)}`,
+      productType: "RD",
+      interestRate: "7.00",
+      interestMethod: "SIMPLE",
+      termMonths: 12,
+      minPrincipal: "100",
+      maxPrincipal: "1000000",
+      prematurePenaltyRate: "1.00",
+      installmentFrequency: "MONTHLY",
+      status: "ACTIVE",
+    });
+    setIsSchemeModalOpen(true);
+  };
+
+  const openEditSchemeModal = (prod: DepositProductItem) => {
+    setEditingScheme(prod);
+    setSchemeForm({
+      name: prod.name,
+      code: prod.code,
+      productType: "RD",
+      interestRate: prod.interestRate,
+      interestMethod: prod.interestMethod || "SIMPLE",
+      termMonths: prod.termMonths,
+      minPrincipal: prod.minPrincipal || "100",
+      maxPrincipal: prod.maxPrincipal || "1000000",
+      prematurePenaltyRate: prod.prematurePenaltyRate || "1.00",
+      installmentFrequency: prod.installmentFrequency || "MONTHLY",
+      status: prod.status || "ACTIVE",
+    });
+    setIsSchemeModalOpen(true);
+  };
+
+  const handleSaveScheme = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
 
     try {
-      const res = await fetch("/api/term-deposits/products", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(productForm),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to create deposit product");
+      if (editingScheme) {
+        const res = await fetch(`/api/term-deposits/products/${editingScheme.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: schemeForm.name.trim(),
+            interestRate: parseFloat(schemeForm.interestRate).toFixed(4),
+            interestMethod: schemeForm.interestMethod,
+            termMonths: Number(schemeForm.termMonths),
+            minPrincipal: parseFloat(schemeForm.minPrincipal).toFixed(4),
+            maxPrincipal: parseFloat(schemeForm.maxPrincipal).toFixed(4),
+            prematurePenaltyRate: parseFloat(schemeForm.prematurePenaltyRate).toFixed(4),
+            installmentFrequency: schemeForm.installmentFrequency,
+            status: schemeForm.status,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error?.message || "Failed to update deposit scheme");
+        }
+
+        setProductsList((prev) =>
+          prev.map((p) => (p.id === editingScheme.id ? { ...p, ...data } : p))
+        );
+
+        setSuccessMsg(`Deposit scheme "${data.name}" updated successfully!`);
+      } else {
+        const res = await fetch("/api/term-deposits/products", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: schemeForm.code.trim().toUpperCase(),
+            name: schemeForm.name.trim(),
+            productType: schemeForm.productType,
+            interestRate: parseFloat(schemeForm.interestRate).toFixed(4),
+            interestMethod: schemeForm.interestMethod,
+            termMonths: Number(schemeForm.termMonths),
+            minPrincipal: parseFloat(schemeForm.minPrincipal).toFixed(4),
+            maxPrincipal: parseFloat(schemeForm.maxPrincipal).toFixed(4),
+            prematurePenaltyRate: parseFloat(schemeForm.prematurePenaltyRate).toFixed(4),
+            installmentFrequency: schemeForm.installmentFrequency,
+            status: schemeForm.status,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error?.message || "Failed to create deposit scheme");
+        }
+
+        setProductsList((prev) => [data, ...prev]);
+
+        setSuccessMsg(`New deposit scheme "${data.name}" created successfully!`);
       }
-      setSuccessMsg(`Deposit Product ${data.code} created successfully!`);
-      setIsProductModal(false);
+
+      setIsSchemeModalOpen(false);
       router.refresh();
     } catch (err: unknown) {
       setErrorMsg((err as Error).message);
@@ -266,24 +416,216 @@ export function DepositsClient({
     }
   };
 
-  const handleOpenAccount = async (e: React.FormEvent) => {
+  // ----------------------------------------------------
+  // TAB 3: WITHDRAW / SETTLEMENT DESK STATE
+  // ----------------------------------------------------
+  const [withdrawSearch, setWithdrawSearch] = useState("");
+  const [selectedWithdrawCustomer, setSelectedWithdrawCustomer] = useState<CustomerItem | null>(null);
+  const [selectedWithdrawAccountId, setSelectedWithdrawAccountId] = useState<string | null>(null);
+  const [withdrawMode, setWithdrawMode] = useState<"MATURITY" | "PREMATURE">("MATURITY");
+  const [withdrawPayoutAmount, setWithdrawPayoutAmount] = useState("");
+  const [withdrawDate, setWithdrawDate] = useState(new Date().toISOString().slice(0, 10));
+  const [withdrawDestination, setWithdrawDestination] = useState<"CASH" | "SAVINGS">("CASH");
+  const [withdrawCashId, setWithdrawCashId] = useState(cashAccounts[0]?.id || "");
+  const [withdrawSavingsId, setWithdrawSavingsId] = useState("");
+  const [prematureReason, setPrematureReason] = useState("Customer requested premature closure");
+
+  // ----------------------------------------------------
+  // FILTERED CUSTOMERS LISTS
+  // ----------------------------------------------------
+  const filteredRdCustomers = useMemo(() => {
+    return customers.filter((c) => {
+      const matchesSearch =
+        c.fullName.toLowerCase().includes(rdCustomerSearch.toLowerCase()) ||
+        c.customerCode.toLowerCase().includes(rdCustomerSearch.toLowerCase()) ||
+        c.phone.includes(rdCustomerSearch);
+
+      const hasActiveRd = accounts.some(
+        (a) => a.customer.id === c.id && a.product.productType === "RD" && a.status === "ACTIVE"
+      );
+
+      if (rdFilterStatus === "WITH_RD") return matchesSearch && hasActiveRd;
+      if (rdFilterStatus === "WITHOUT_RD") return matchesSearch && !hasActiveRd;
+      return matchesSearch;
+    });
+  }, [customers, accounts, rdCustomerSearch, rdFilterStatus]);
+
+  const filteredFdCustomers = useMemo(() => {
+    return customers.filter((c) => {
+      return (
+        c.fullName.toLowerCase().includes(fdCustomerSearch.toLowerCase()) ||
+        c.customerCode.toLowerCase().includes(fdCustomerSearch.toLowerCase()) ||
+        c.phone.includes(fdCustomerSearch)
+      );
+    });
+  }, [customers, fdCustomerSearch]);
+
+  const filteredWithdrawCustomers = useMemo(() => {
+    return customers.filter((c) => {
+      const matchesSearch =
+        c.fullName.toLowerCase().includes(withdrawSearch.toLowerCase()) ||
+        c.customerCode.toLowerCase().includes(withdrawSearch.toLowerCase()) ||
+        c.phone.includes(withdrawSearch);
+
+      const hasDepositAccount = accounts.some(
+        (a) => a.customer.id === c.id && a.status === "ACTIVE"
+      );
+
+      return matchesSearch && hasDepositAccount;
+    });
+  }, [customers, accounts, withdrawSearch]);
+
+  // Selected RD Account
+  const customerRdAccounts = useMemo(() => {
+    if (!selectedRdCustomer) return [];
+    return accounts.filter(
+      (a) =>
+        a.customer.id === selectedRdCustomer.id &&
+        (a.product.productType === "RD" || a.product.productType === "RECURRING_DEPOSIT")
+    );
+  }, [selectedRdCustomer, accounts]);
+
+  const activeRdAccount = useMemo(() => {
+    if (!customerRdAccounts.length) return null;
+    if (selectedRdAccountId) {
+      return customerRdAccounts.find((a) => a.id === selectedRdAccountId) || customerRdAccounts[0];
+    }
+    return customerRdAccounts[0];
+  }, [customerRdAccounts, selectedRdAccountId]);
+
+  // Selected FD Account
+  const customerFdAccounts = useMemo(() => {
+    if (!selectedFdCustomer) return [];
+    return accounts.filter(
+      (a) =>
+        a.customer.id === selectedFdCustomer.id &&
+        (a.product.productType === "FD" || a.product.productType === "FIXED_DEPOSIT")
+    );
+  }, [selectedFdCustomer, accounts]);
+
+  const activeFdAccount = useMemo(() => {
+    if (!customerFdAccounts.length) return null;
+    if (selectedFdAccountId) {
+      return customerFdAccounts.find((a) => a.id === selectedFdAccountId) || null;
+    }
+    return customerFdAccounts[0] || null;
+  }, [customerFdAccounts, selectedFdAccountId]);
+
+  // Selected Withdraw Account
+  const customerWithdrawAccounts = useMemo(() => {
+    if (!selectedWithdrawCustomer) return [];
+    return accounts.filter(
+      (a) => a.customer.id === selectedWithdrawCustomer.id && a.status === "ACTIVE"
+    );
+  }, [selectedWithdrawCustomer, accounts]);
+
+  const activeWithdrawAccount = useMemo(() => {
+    if (!customerWithdrawAccounts.length) return null;
+    if (selectedWithdrawAccountId) {
+      return (
+        customerWithdrawAccounts.find((a) => a.id === selectedWithdrawAccountId) ||
+        customerWithdrawAccounts[0]
+      );
+    }
+    return customerWithdrawAccounts[0];
+  }, [customerWithdrawAccounts, selectedWithdrawAccountId]);
+
+  // ----------------------------------------------------
+  // HANDLERS: RD ACTIONS
+  // ----------------------------------------------------
+  const handleIssueNewRd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedRdCustomer) {
+      setErrorMsg("Please select a customer first");
+      return;
+    }
     setIsLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
 
     try {
+      const monthly = parseFloat(newRdForm.monthlyDeposit) || 1000;
+      const months = parseInt(newRdForm.termMonths.toString(), 10) || 12;
+
+      // Find best-matching RD product
+      let prod =
+        rdProducts.find(
+          (p) =>
+            monthly >= parseFloat(p.minPrincipal || "0") &&
+            monthly <= parseFloat(p.maxPrincipal || "99999999")
+        ) ||
+        rdProducts[0] ||
+        productsList.find((p) => p.productType === "RD" || p.productType === "RECURRING_DEPOSIT");
+
+      if (!prod) {
+        // Auto-provision standard RD scheme
+        const autoRes = await fetch("/api/term-deposits/products", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: `RD-STD-${Date.now().toString().slice(-4)}`,
+            name: "Standard Recurring Deposit Scheme",
+            productType: "RD",
+            interestRate: "7.0000",
+            interestMethod: "SIMPLE",
+            termMonths: months,
+            minPrincipal: "100.0000",
+            maxPrincipal: "1000000.0000",
+            prematurePenaltyRate: "1.0000",
+            installmentFrequency: "MONTHLY",
+            status: "ACTIVE",
+          }),
+        });
+        if (autoRes.ok) {
+          prod = await autoRes.json();
+          setProductsList((prev) => [prod!, ...prev]);
+        }
+      }
+
+      if (!prod) {
+        throw new Error("No Recurring Deposit scheme found. Please configure a deposit product first.");
+      }
+
+      const rate = parseFloat(prod?.interestRate || "7.0");
+
+      // RD Maturity projection estimate
+      const totalDeposit = monthly * months;
+      const estInterest = (monthly * months * (months + 1) * (rate / 1200)) / 2;
+      const projectedMaturity = (totalDeposit + estInterest).toFixed(2);
+
+      const d = new Date(newRdForm.startDate);
+      d.setMonth(d.getMonth() + months);
+      const maturityDate = d.toISOString().slice(0, 10);
+
+      const accNumber = `RD-${Date.now().toString().slice(-8)}-${Math.floor(100 + Math.random() * 900)}`;
+
       const res = await fetch("/api/term-deposits/accounts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(openForm),
+        body: JSON.stringify({
+          customerId: selectedRdCustomer.id,
+          productId: prod.id,
+          accountNumber: accNumber,
+          principal: monthly.toFixed(4),
+          termMonths: months,
+          interestRate: rate.toFixed(4),
+          projectedMaturityValue: projectedMaturity,
+          depositDate: newRdForm.startDate,
+          maturityDate,
+          payoutInstruction: "PAYOUT_TO_SAVINGS",
+          cashAccountId: cashAccounts[0]?.id || undefined,
+          status: "ACTIVE",
+        }),
       });
+
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to open term deposit account");
+        throw new Error(data.error?.message || "Failed to issue new Recurring Deposit");
       }
-      setSuccessMsg(`Term Deposit ${data.accountNumber} opened successfully!`);
-      setIsOpenAccountModal(false);
+
+      setSuccessMsg(`Recurring Deposit account #${data.accountNumber} successfully issued!`);
+      setShowIssueNewRdForm(false);
+      setSelectedRdAccountId(data.id);
       router.refresh();
     } catch (err: unknown) {
       setErrorMsg((err as Error).message);
@@ -292,87 +634,39 @@ export function DepositsClient({
     }
   };
 
-  const handlePayInstallment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!detailedAccount) return;
+  const handleDepositRdInstallment = async (
+    installmentNumber: number,
+    defaultAmount: string,
+    defaultDueDate: string
+  ) => {
+    if (!activeRdAccount) return;
     setIsLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    try {
-      const res = await fetch(`/api/term-deposits/accounts/${detailedAccount.id}/rd-installments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(installmentForm),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to collect RD installment");
-      }
-      setSuccessMsg(`Installment #${data.installmentNumber} collected successfully!`);
-      setIsPayInstallmentModal(false);
-      router.refresh();
-      loadAccountDetails(detailedAccount.id);
-    } catch (err: unknown) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handlePostInterest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!detailedAccount) return;
-    setIsLoading(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
+    const amountToPay = customAmounts[installmentNumber] || defaultAmount;
+    const dateToPay = customDates[installmentNumber] || defaultDueDate.slice(0, 10);
 
     try {
-      const res = await fetch(`/api/term-deposits/accounts/${detailedAccount.id}/interest`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(interestForm),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to post deposit interest");
-      }
-      setSuccessMsg(`Deposit interest of ₹${data.interestAmount} posted for period ${data.accrualPeriod}!`);
-      setIsInterestModal(false);
-      router.refresh();
-      loadAccountDetails(detailedAccount.id);
-    } catch (err: unknown) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleMaturityPayout = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!detailedAccount) return;
-    setIsLoading(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    try {
-      const res = await fetch(`/api/term-deposits/accounts/${detailedAccount.id}/payout`, {
+      const res = await fetch(`/api/term-deposits/accounts/${activeRdAccount.id}/rd-installments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          payoutDate: payoutForm.payoutDate,
-          savingsAccountId: payoutForm.savingsAccountId || undefined,
-          cashAccountId: payoutForm.savingsAccountId ? undefined : payoutForm.cashAccountId,
+          installmentNumber,
+          amount: parseFloat(amountToPay).toFixed(4),
+          businessDate: dateToPay,
+          transactionRef: `RD-PAY-${Date.now().toString().slice(-6)}`,
+          cashAccountId: cashAccounts[0]?.id,
         }),
       });
+
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to execute maturity payout");
+        throw new Error(data.error?.message || "Failed to record RD installment deposit");
       }
-      setSuccessMsg(`Deposit ${data.accountNumber} settled at maturity for ₹${data.closureAmount}!`);
-      setIsPayoutModal(false);
+
+      setSuccessMsg(`Installment #${installmentNumber} of ₹${amountToPay} recorded successfully!`);
       router.refresh();
-      loadAccountDetails(detailedAccount.id);
     } catch (err: unknown) {
       setErrorMsg((err as Error).message);
     } finally {
@@ -380,27 +674,32 @@ export function DepositsClient({
     }
   };
 
-  const handlePrematureClose = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!detailedAccount) return;
+  const handleCloseRd = async () => {
+    if (!activeRdAccount) return;
     setIsLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
 
     try {
-      const res = await fetch(`/api/term-deposits/accounts/${detailedAccount.id}/premature-close`, {
+      const payoutAmount = rdClosingAmount || activeRdAccount.projectedMaturityValue;
+      const res = await fetch(`/api/term-deposits/accounts/${activeRdAccount.id}/payout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(prematureForm),
+        body: JSON.stringify({
+          payoutAmount: parseFloat(payoutAmount).toFixed(4),
+          payoutDate: rdClosingDate,
+          cashAccountId: rdClosingDestination === "CASH" ? rdClosingCashId : undefined,
+          savingsAccountId: rdClosingDestination === "SAVINGS" ? rdClosingSavingsId : undefined,
+        }),
       });
+
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to prematurely close account");
+        throw new Error(data.error?.message || "Failed to close Recurring Deposit");
       }
-      setSuccessMsg(`Deposit ${data.accountNumber} prematurely closed for ₹${data.closureAmount}!`);
-      setIsPrematureCloseModal(false);
+
+      setSuccessMsg(`RD Account #${activeRdAccount.accountNumber} settled & closed with ₹${payoutAmount}!`);
       router.refresh();
-      loadAccountDetails(detailedAccount.id);
     } catch (err: unknown) {
       setErrorMsg((err as Error).message);
     } finally {
@@ -408,506 +707,925 @@ export function DepositsClient({
     }
   };
 
+  // ----------------------------------------------------
+  // HANDLERS: FD ACTIONS
+  // ----------------------------------------------------
+  const handleIssueFdCertificate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFdCustomer) {
+      setErrorMsg("Please select a customer first");
+      return;
+    }
+    setIsLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const principalRaw = fdCertForm.principalAmount.trim();
+      const maturityRaw = fdCertForm.maturityAmount.trim();
+      const months = parseInt(fdCertForm.termMonths.toString(), 10);
+
+      if (!principalRaw || isNaN(Number(principalRaw))) {
+        throw new Error("Please enter a valid capital amount.");
+      }
+      if (!maturityRaw || isNaN(Number(maturityRaw))) {
+        throw new Error("Please enter a valid maturity amount.");
+      }
+      if (!months || months < 1) {
+        throw new Error("Please enter a valid time period in months.");
+      }
+
+      const principalDec = new Decimal(principalRaw);
+      const maturityDec = new Decimal(maturityRaw);
+
+      if (principalDec.lte(0)) {
+        throw new Error("Capital amount must be greater than zero.");
+      }
+      if (maturityDec.lte(0)) {
+        throw new Error("Maturity amount must be greater than zero.");
+      }
+
+      let prod =
+        fdProducts[0] ||
+        productsList.find((p) => p.productType === "FD" || p.productType === "FIXED_DEPOSIT");
+
+      if (!prod) {
+        // Silently ensure a backing FD record exists (no scheme or % return shown in FD UI)
+        const autoRes = await fetch("/api/term-deposits/products", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: `FD-STD-${Date.now().toString().slice(-4)}`,
+            name: "Fixed Deposit",
+            productType: "FD",
+            interestRate: "0.0000",
+            interestMethod: "SIMPLE",
+            termMonths: months,
+            minPrincipal: "1.0000",
+            maxPrincipal: "999999999.0000",
+            prematurePenaltyRate: "0.0000",
+            installmentFrequency: "MONTHLY",
+            status: "ACTIVE",
+          }),
+        });
+        if (autoRes.ok) {
+          prod = await autoRes.json();
+          setProductsList((prev) => [prod!, ...prev]);
+        }
+      }
+
+      if (!prod) {
+        throw new Error("Unable to initialize Fixed Deposit configuration.");
+      }
+
+      const accNumber = `FD-${Date.now().toString().slice(-8)}-${Math.floor(100 + Math.random() * 900)}`;
+
+      const res = await fetch("/api/term-deposits/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customerId: selectedFdCustomer.id,
+          productId: prod.id,
+          accountNumber: accNumber,
+          principal: principalDec.toFixed(4),
+          termMonths: months,
+          interestRate: "0.0000",
+          projectedMaturityValue: maturityDec.toFixed(4),
+          depositDate: fdCertForm.depositDate,
+          maturityDate: fdCertForm.maturityDate,
+          payoutInstruction: "PAYOUT_TO_SAVINGS",
+          nomineeName: fdCertForm.nomineeName?.trim() || undefined,
+          nomineeRelation: fdCertForm.nomineeRelation?.trim() || undefined,
+          cashAccountId: fdCertForm.cashAccountId || cashAccounts[0]?.id || undefined,
+          status: "ACTIVE",
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to issue FD certificate");
+      }
+
+      setSuccessMsg(`FD Certificate #${data.accountNumber} successfully generated and registered!`);
+      setSelectedFdAccountId(data.id);
+      setIsFdApproved(true);
+      router.refresh();
+    } catch (err: unknown) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // ----------------------------------------------------
+  // HANDLERS: WITHDRAW / SETTLEMENT DESK
+  // ----------------------------------------------------
+  const handleExecuteWithdrawal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeWithdrawAccount) {
+      setErrorMsg("Please select an active term deposit account to withdraw");
+      return;
+    }
+    setIsLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      if (withdrawMode === "MATURITY") {
+        const payout = withdrawPayoutAmount || activeWithdrawAccount.projectedMaturityValue;
+        const res = await fetch(`/api/term-deposits/accounts/${activeWithdrawAccount.id}/payout`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            payoutAmount: parseFloat(payout).toFixed(4),
+            payoutDate: withdrawDate,
+            cashAccountId: withdrawDestination === "CASH" ? withdrawCashId : undefined,
+            savingsAccountId: withdrawDestination === "SAVINGS" ? withdrawSavingsId : undefined,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error?.message || "Failed to process maturity withdrawal");
+        }
+
+        setSuccessMsg(`Maturity payout of ₹${payout} disbursed for account #${activeWithdrawAccount.accountNumber}`);
+      } else {
+        // Premature withdrawal
+        const closureAmt = withdrawPayoutAmount || activeWithdrawAccount.currentBalance;
+        const res = await fetch(`/api/term-deposits/accounts/${activeWithdrawAccount.id}/premature-close`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            closureDate: withdrawDate,
+            closureAmount: parseFloat(closureAmt).toFixed(4),
+            cashAccountId: withdrawDestination === "CASH" ? withdrawCashId : undefined,
+            savingsAccountId: withdrawDestination === "SAVINGS" ? withdrawSavingsId : undefined,
+            reason: prematureReason || "Premature withdrawal requested by customer",
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error?.message || "Failed to process premature withdrawal");
+        }
+
+        setSuccessMsg(`Premature withdrawal of ₹${closureAmt} settled for account #${activeWithdrawAccount.accountNumber}`);
+      }
+
+      router.refresh();
+    } catch (err: unknown) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // ----------------------------------------------------
+  // CUMULATIVE RD TOTAL COMPUTATION
+  // ----------------------------------------------------
+  const rdRows = useMemo(() => {
+    if (!activeRdAccount?.rdInstallments?.length) return [];
+    let runningTotal = 0;
+
+    return activeRdAccount.rdInstallments.map((inst, index) => {
+      const isPaid = inst.status === "PAID";
+      const instAmount = isPaid
+        ? parseFloat(inst.amountPaid)
+        : parseFloat(customAmounts[inst.installmentNumber] || inst.amountDue || "1000");
+
+      if (isPaid) {
+        runningTotal += instAmount;
+      }
+
+      const dueDateObj = new Date(inst.dueDate);
+      const monthName = dueDateObj.toLocaleString("en-US", { month: "long", year: "numeric" });
+      const defaultDateStr = dueDateObj.toISOString().slice(0, 10);
+
+      return {
+        ...inst,
+        displaySl: inst.installmentNumber || index + 1,
+        monthName,
+        defaultDateStr,
+        enteredDate: customDates[inst.installmentNumber] || defaultDateStr,
+        enteredAmount: customAmounts[inst.installmentNumber] || inst.amountDue,
+        runningTotal: isPaid ? runningTotal : runningTotal + instAmount,
+        isPaid,
+      };
+    });
+  }, [activeRdAccount, customAmounts, customDates]);
+
+  // Total deposited so far for selected RD
+  const totalRdDepositedSoFar = useMemo(() => {
+    if (!activeRdAccount?.rdInstallments?.length) {
+      return parseFloat(activeRdAccount?.currentBalance || "0");
+    }
+    return activeRdAccount.rdInstallments
+      .filter((i) => i.status === "PAID")
+      .reduce((sum, i) => sum + parseFloat(i.amountPaid), 0);
+  }, [activeRdAccount]);
+
   return (
-    <div className="space-y-6">
-      {/* Header and Actions */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <div className="space-y-6 pb-12">
+      {/* Top Header & Metrics Banner */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b pb-4 print:hidden">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Term Deposits (RD & FD)</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Fixed deposits, recurring deposits with amortization schedules, periodic interest accruals, and maturity settlement.
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+            <Wallet className="h-7 w-7 text-indigo-600" />
+            Deposits & Term Investments Desk
+          </h1>
+          <p className="text-sm text-slate-500">
+            Manage Recurring Deposits (RD), Fixed Deposit Certificates (FD), and Withdrawal Settlement.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            onClick={() => {
-              setProductForm({
-                code: `DEP-${Date.now().toString().slice(-4)}`,
-                name: "Standard FD Scheme",
-                productType: "FD",
-                interestRate: "7.2500",
-                interestMethod: "SIMPLE",
-                termMonths: 12,
-                minPrincipal: "5000.0000",
-                maxPrincipal: "500000.0000",
-                prematurePenaltyRate: "1.0000",
-                installmentFrequency: "MONTHLY",
-              });
-              setIsProductModal(true);
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>New Product Scheme</span>
-          </Button>
 
-          <Button
-            onClick={() => {
-              setOpenForm({
-                customerId: customers[0]?.id || "",
-                productId: products[0]?.id || "",
-                accountNumber: `TD-${Date.now().toString().slice(-6)}`,
-                principal: products[0]?.minPrincipal || "10000.0000",
-                depositDate: new Date().toISOString().slice(0, 10),
-                payoutInstruction: "PAYOUT_TO_SAVINGS",
-                cashAccountId: cashAccounts[0]?.id || "",
-              });
-              setIsOpenAccountModal(true);
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <Wallet className="w-4 h-4" />
-            <span>Open Term Deposit</span>
-          </Button>
+        {/* Quick summary stats */}
+        <div className="flex items-center gap-3">
+          <div className="bg-indigo-50 border border-indigo-100 rounded-xl px-3.5 py-2 text-right">
+            <span className="text-xs font-semibold text-indigo-600 uppercase block">Total Deposits</span>
+            <span className="text-lg font-bold text-indigo-950">
+              ₹{Number(summary.totalTermDepositBalance).toLocaleString("en-IN")}
+            </span>
+          </div>
+          <div className="bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-2 text-right">
+            <span className="text-xs font-semibold text-emerald-600 uppercase block">Active RD / FD</span>
+            <span className="text-base font-bold text-emerald-950">
+              {summary.activeRdCount} RD / {summary.activeFdCount} FD
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* Alerts */}
+      {/* Notifications */}
       {errorMsg && (
-        <div className="p-4 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between">
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-center justify-between print:hidden">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
-            <span className="text-sm font-medium">{errorMsg}</span>
+            <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
           </div>
           <button onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700">
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
       {successMsg && (
-        <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-between">
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm flex items-center justify-between print:hidden">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-            <span className="text-sm font-medium">{successMsg}</span>
+            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+            <span>{successMsg}</span>
           </div>
           <button onClick={() => setSuccessMsg(null)} className="text-emerald-500 hover:text-emerald-700">
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card>
-          <CardContent className="p-5 flex items-center gap-4">
-            <div className="p-3 bg-blue-50 text-blue-600 rounded-xl">
-              <Wallet className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Term Deposit Portfolio</p>
-              <h3 className="text-xl font-bold text-slate-900 mt-0.5">₹{Number(summary.totalTermDepositBalance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</h3>
-              <p className="text-xs text-slate-400 mt-0.5">GL 2002/2003 Liabilities</p>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-5 flex items-center gap-4">
-            <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl">
-              <TrendingUp className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Active Fixed Deposits</p>
-              <h3 className="text-xl font-bold text-slate-900 mt-0.5">{summary.activeFdCount}</h3>
-              <p className="text-xs text-slate-400 mt-0.5">Lump sum term investments</p>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-5 flex items-center gap-4">
-            <div className="p-3 bg-indigo-50 text-indigo-600 rounded-xl">
-              <Clock className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Active Recurring Deposits</p>
-              <h3 className="text-xl font-bold text-slate-900 mt-0.5">{summary.activeRdCount}</h3>
-              <p className="text-xs text-slate-400 mt-0.5">Periodic amortized collections</p>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-5 flex items-center gap-4">
-            <div className="p-3 bg-slate-100 text-slate-700 rounded-xl">
-              <CheckCircle2 className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Settled / Closed</p>
-              <h3 className="text-xl font-bold text-slate-900 mt-0.5">{summary.maturedCount}</h3>
-              <p className="text-xs text-slate-400 mt-0.5">Matured or premature closures</p>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Tabs */}
-      <div className="border-b border-slate-200">
-        <div className="flex gap-4">
+      {/* Exactly 3 simple tabs: RD, FD, withdraw + Scheme Manager */}
+      <div className="border-b border-slate-200 print:hidden flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <nav className="flex space-x-2 sm:space-x-4 overflow-x-auto">
           <button
-            onClick={() => setActiveTab("ACCOUNTS")}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-colors ${
-              activeTab === "ACCOUNTS"
-                ? "border-blue-600 text-blue-600"
-                : "border-transparent text-slate-500 hover:text-slate-800"
+            onClick={() => {
+              setActiveTab("RD");
+              setErrorMsg(null);
+              setSuccessMsg(null);
+            }}
+            className={`flex items-center gap-2 px-5 py-3 border-b-2 font-bold text-sm transition-all ${
+              activeTab === "RD"
+                ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-lg"
+                : "border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300"
             }`}
           >
-            Term Deposit Accounts ({accounts.length})
+            <Clock className="h-4 w-4" />
+            RD (Recurring Deposit)
+            <Badge variant="info" className="ml-1 bg-white text-indigo-700 text-xs font-semibold">
+              {summary.activeRdCount} Active
+            </Badge>
           </button>
+
           <button
-            onClick={() => setActiveTab("PRODUCTS")}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-colors ${
-              activeTab === "PRODUCTS"
-                ? "border-blue-600 text-blue-600"
-                : "border-transparent text-slate-500 hover:text-slate-800"
+            onClick={() => {
+              setActiveTab("FD");
+              setErrorMsg(null);
+              setSuccessMsg(null);
+            }}
+            className={`flex items-center gap-2 px-5 py-3 border-b-2 font-bold text-sm transition-all ${
+              activeTab === "FD"
+                ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-lg"
+                : "border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300"
             }`}
           >
-            Deposit Product Schemes ({products.length})
+            <Award className="h-4 w-4" />
+            FD (Fixed Deposit Certificate)
+            <Badge variant="info" className="ml-1 bg-white text-indigo-700 text-xs font-semibold">
+              {summary.activeFdCount} Active
+            </Badge>
           </button>
-        </div>
+
+          <button
+            onClick={() => {
+              setActiveTab("withdraw");
+              setErrorMsg(null);
+              setSuccessMsg(null);
+            }}
+            className={`flex items-center gap-2 px-5 py-3 border-b-2 font-bold text-sm transition-all ${
+              activeTab === "withdraw"
+                ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-lg"
+                : "border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300"
+            }`}
+          >
+            <CreditCard className="h-4 w-4" />
+            Withdraw (Maturity & Premature Settlement)
+          </button>
+        </nav>
+
+        {activeTab === "RD" && (
+          <div className="flex items-center gap-2 pb-2 sm:pb-0 px-2 sm:px-0">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => openCreateSchemeModal("RD")}
+              className="text-xs border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-semibold flex items-center gap-1.5 shadow-sm"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              RD Schemes
+            </Button>
+          </div>
+        )}
       </div>
 
-      {/* Tab: Accounts View */}
-      {activeTab === "ACCOUNTS" && (
-        <Card>
-          <CardHeader className="p-5 border-b border-slate-200">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <CardTitle className="text-lg font-bold text-slate-900">Deposit Accounts Portfolio</CardTitle>
-                <CardDescription className="text-xs text-slate-500 mt-0.5">
-                  Track maturity dates, collection progress, and settlement status
-                </CardDescription>
+      {/* ==================================================== */}
+      {/* TAB 1: RD (RECURRING DEPOSIT) */}
+      {/* ==================================================== */}
+      {activeTab === "RD" && (
+        <div className="space-y-6">
+          {/* Customer Selection & Filters Card */}
+          <Card className="border border-slate-200 shadow-sm">
+            <CardHeader className="pb-3 border-b border-slate-100">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <User className="h-4 w-4 text-indigo-600" />
+                    Select Customer for Recurring Deposit (RD)
+                  </CardTitle>
+                  <CardDescription className="text-xs text-slate-500">
+                    Search customer by name, customer code, or mobile number to record installments or issue a new RD.
+                  </CardDescription>
+                </div>
+
+                {/* Filter pills */}
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs">
+                  <button
+                    onClick={() => setRdFilterStatus("ALL")}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      rdFilterStatus === "ALL" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                    }`}
+                  >
+                    All Customers
+                  </button>
+                  <button
+                    onClick={() => setRdFilterStatus("WITH_RD")}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      rdFilterStatus === "WITH_RD" ? "bg-white text-indigo-700 shadow-xs font-bold" : "text-slate-600"
+                    }`}
+                  >
+                    Has Active RD
+                  </button>
+                  <button
+                    onClick={() => setRdFilterStatus("WITHOUT_RD")}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      rdFilterStatus === "WITHOUT_RD" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                    }`}
+                  >
+                    No RD
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            </CardHeader>
+
+            <CardContent className="pt-4 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Search account, member, or scheme..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 w-56"
+                    value={rdCustomerSearch}
+                    onChange={(e) => setRdCustomerSearch(e.target.value)}
+                    placeholder="Search customer by name, code or mobile..."
+                    className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
-                <div className="flex items-center gap-1.5 text-xs">
-                  <Filter className="w-3.5 h-3.5 text-slate-400" />
-                  <select
-                    value={productTypeFilter}
-                    onChange={(e) => setProductTypeFilter(e.target.value)}
-                    className="py-1.5 px-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs text-slate-700"
-                  >
-                    <option value="ALL">All Types</option>
-                    <option value="FD">Fixed Deposit (FD)</option>
-                    <option value="RD">Recurring Deposit (RD)</option>
-                  </select>
-                </div>
-                <div className="flex items-center gap-1.5 text-xs">
-                  <select
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
-                    className="py-1.5 px-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs text-slate-700"
-                  >
-                    <option value="ALL">All Status</option>
-                    <option value="ACTIVE">Active</option>
-                    <option value="MATURED">Matured</option>
-                    <option value="PREMATURE_CLOSED">Premature Closed</option>
-                  </select>
-                </div>
+
+                {/* Quick selector dropdown */}
+                <select
+                  value={selectedRdCustomer?.id || ""}
+                  onChange={(e) => {
+                    const cust = customers.find((c) => c.id === e.target.value) || null;
+                    setSelectedRdCustomer(cust);
+                    setSelectedRdAccountId(null);
+                    setShowIssueNewRdForm(false);
+                  }}
+                  className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-xs"
+                >
+                  <option value="">-- Choose from {filteredRdCustomers.length} customers --</option>
+                  {filteredRdCustomers.slice(0, 50).map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.fullName} ({c.customerCode} - {c.phone})
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
-          </CardHeader>
 
-          <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Account #</TableHead>
-                  <TableHead>Member</TableHead>
-                  <TableHead>Type & Scheme</TableHead>
-                  <TableHead className="text-right">Balance / Principal</TableHead>
-                  <TableHead className="text-right">Projected Maturity</TableHead>
-                  <TableHead>Maturity Date</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredAccounts.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="p-0">
-                      <TableEmptyState message="No deposit accounts found. Open an FD or RD account to get started." />
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  filteredAccounts.map((account) => (
-                    <TableRow key={account.id}>
-                      <TableCell className="font-mono text-xs font-semibold text-blue-600">{account.accountNumber}</TableCell>
-                      <TableCell>
-                        <div className="font-medium text-slate-900 text-xs">{account.customer.fullName}</div>
-                        <div className="text-[11px] text-slate-400">{account.customer.customerCode}</div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1.5">
-                          <Badge variant={account.product.productType === "FD" ? "info" : "warning"}>
-                            {account.product.productType}
-                          </Badge>
-                          <span className="text-xs text-slate-700">{account.product.name}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs font-bold text-slate-900">
-                        ₹{Number(account.currentBalance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-emerald-600 font-bold">
-                        ₹{Number(account.projectedMaturityValue).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-                      </TableCell>
-                      <TableCell className="text-xs text-slate-600 font-mono">{account.maturityDate}</TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            account.status === "ACTIVE"
-                              ? "success"
-                              : account.status === "MATURED"
-                              ? "info"
-                              : "danger"
-                          }
-                        >
-                          {account.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => loadAccountDetails(account.id)}
-                          className="h-7 px-2 text-xs text-blue-600 hover:text-blue-800"
-                        >
-                          <Eye className="w-3.5 h-3.5 mr-1" />
-                          Manage & Lifecycle
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Tab: Products View */}
-      {activeTab === "PRODUCTS" && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {products.map((p) => (
-            <Card key={p.id} className="relative overflow-hidden">
-              <div
-                className={`absolute top-0 left-0 right-0 h-1.5 ${
-                  p.productType === "FD" ? "bg-blue-600" : "bg-amber-500"
-                }`}
-              />
-              <CardContent className="p-5">
-                <div className="flex justify-between items-start">
-                  <div>
-                    <span className="font-mono text-xs font-bold text-slate-400">{p.code}</span>
-                    <h3 className="font-bold text-slate-900 text-base mt-0.5">{p.name}</h3>
-                  </div>
-                  <Badge variant={p.productType === "FD" ? "info" : "warning"}>{p.productType}</Badge>
-                </div>
-
-                <div className="mt-4 pt-4 border-t border-slate-100 space-y-2 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Interest Rate:</span>
-                    <span className="font-bold text-emerald-600">{p.interestRate}% p.a.</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Duration / Term:</span>
-                    <span className="font-semibold text-slate-800">{p.termMonths} Months</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Principal Range:</span>
-                    <span className="font-semibold text-slate-800">
-                      ₹{Number(p.minPrincipal).toLocaleString("en-IN")} - ₹{Number(p.maxPrincipal).toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Premature Penalty:</span>
-                    <span className="font-semibold text-rose-600">{p.prematurePenaltyRate}% discount</span>
-                  </div>
-                  {p.productType === "RD" && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Frequency:</span>
-                      <span className="font-semibold text-slate-800">{p.installmentFrequency}</span>
+              {/* Selected Customer Banner */}
+              {selectedRdCustomer ? (
+                <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="h-10 w-10 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold text-sm">
+                      {selectedRdCustomer.fullName.slice(0, 2).toUpperCase()}
                     </div>
-                  )}
+                    <div>
+                      <h3 className="text-sm font-bold text-indigo-950 flex items-center gap-2">
+                        {selectedRdCustomer.fullName}
+                        <Badge variant="neutral" className="bg-white text-indigo-700 text-xs">
+                          {selectedRdCustomer.customerCode}
+                        </Badge>
+                      </h3>
+                      <p className="text-xs text-indigo-700">Phone: {selectedRdCustomer.phone}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {customerRdAccounts.length > 0 && (
+                      <span className="text-xs text-indigo-800 font-semibold">
+                        {customerRdAccounts.length} RD Account(s) Found
+                      </span>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setShowIssueNewRdForm((prev) => !prev)}
+                      className="bg-white hover:bg-indigo-50 text-indigo-700 border-indigo-200 text-xs"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5 mr-1" />
+                      {showIssueNewRdForm ? "Cancel New RD" : "+ Issue New RD"}
+                    </Button>
+                  </div>
                 </div>
+              ) : (
+                <div className="p-6 text-center border border-dashed rounded-xl border-slate-200 text-slate-500 text-sm">
+                  Please search and select a customer above to manage or issue a Recurring Deposit.
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Condition 1: If selected customer has NO active RD, OR user clicked "+ Issue New RD" */}
+          {selectedRdCustomer && (customerRdAccounts.length === 0 || showIssueNewRdForm) && (
+            <Card className="border border-indigo-200 shadow-sm bg-gradient-to-br from-white to-indigo-50/30">
+              <CardHeader className="pb-3 border-b border-indigo-100">
+                <CardTitle className="text-base font-bold text-indigo-950 flex items-center gap-2">
+                  <PlusCircle className="h-5 w-5 text-indigo-600" />
+                  Issue New Recurring Deposit (RD) Account
+                </CardTitle>
+                <CardDescription className="text-xs text-slate-600">
+                  Customer {selectedRdCustomer.fullName} does not have an active RD, or is opening an additional scheme.
+                  Set starting date, tenure, and monthly installment amount.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-4">
+                <form onSubmit={handleIssueNewRd} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Starting Date (Anniversary)
+                      </label>
+                      <input
+                        type="date"
+                        value={newRdForm.startDate}
+                        onChange={(e) => setNewRdForm({ ...newRdForm, startDate: e.target.value })}
+                        className="w-full text-sm border border-slate-300 rounded-lg p-2 bg-white focus:ring-2 focus:ring-indigo-500"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Time Period (Tenure Months)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="120"
+                        value={newRdForm.termMonths}
+                        onChange={(e) =>
+                          setNewRdForm({ ...newRdForm, termMonths: parseInt(e.target.value, 10) || 12 })
+                        }
+                        className="w-full text-sm border border-slate-300 rounded-lg p-2 bg-white focus:ring-2 focus:ring-indigo-500"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Monthly Deposit Amount (₹)
+                      </label>
+                      <input
+                        type="number"
+                        step="100"
+                        min="100"
+                        value={newRdForm.monthlyDeposit}
+                        onChange={(e) => setNewRdForm({ ...newRdForm, monthlyDeposit: e.target.value })}
+                        className="w-full text-sm border border-slate-300 rounded-lg p-2 bg-white focus:ring-2 focus:ring-indigo-500 font-bold text-indigo-900"
+                        placeholder="e.g. 1000"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-2">
+                    <Button
+                      type="submit"
+                      disabled={isLoading}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm px-6 py-2 shadow-md"
+                    >
+                      {isLoading ? "Issuing RD..." : "Confirm & Issue New RD"}
+                    </Button>
+                  </div>
+                </form>
               </CardContent>
             </Card>
-          ))}
+          )}
+
+          {/* Condition 2: If customer has RD account(s), show the Tabular Installment List & Closure Bar */}
+          {selectedRdCustomer && activeRdAccount && !showIssueNewRdForm && (
+            <div className="space-y-6">
+              {/* Active RD Account Banner */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">RD Account:</span>
+                    <span className="text-base font-extrabold text-indigo-950 font-mono">
+                      {activeRdAccount.accountNumber}
+                    </span>
+                    <Badge
+                      variant={activeRdAccount.status === "ACTIVE" ? "success" : "neutral"}
+                      className="text-xs font-semibold"
+                    >
+                      {activeRdAccount.status}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Started: <span className="font-semibold text-slate-800">{activeRdAccount.depositDate}</span> |
+                    Maturity: <span className="font-semibold text-slate-800">{activeRdAccount.maturityDate}</span>
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <div className="text-right">
+                    <span className="text-xs text-slate-500 block font-medium">Total Deposited So Far</span>
+                    <span className="text-xl font-black text-emerald-700">
+                      ₹{totalRdDepositedSoFar.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+
+                  {customerRdAccounts.length > 1 && (
+                    <select
+                      value={activeRdAccount.id}
+                      onChange={(e) => setSelectedRdAccountId(e.target.value)}
+                      className="text-xs border border-slate-200 rounded-lg p-2 bg-slate-50"
+                    >
+                      {customerRdAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.accountNumber} ({a.status})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+
+              {/* TABULAR LIST: sl number, date, month, amount deposited, total */}
+              <Card className="border border-slate-200 shadow-sm">
+                <CardHeader className="pb-3 border-b border-slate-100 flex flex-row items-center justify-between">
+                  <div>
+                    <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <Layers className="h-4 w-4 text-indigo-600" />
+                      Recurring Deposit Monthly Installment Schedule
+                    </CardTitle>
+                    <CardDescription className="text-xs text-slate-500">
+                      Maker can enter deposit amount month-basis in the row. Default same date but can change manually. Checker can approve.
+                    </CardDescription>
+                  </div>
+                  <Badge variant="neutral" className="text-xs bg-slate-50">
+                    {rdRows.filter((r) => r.isPaid).length} / {rdRows.length} Months Completed
+                  </Badge>
+                </CardHeader>
+
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader className="bg-slate-50">
+                      <TableRow>
+                        <TableHead className="w-14 text-center font-bold">SL No.</TableHead>
+                        <TableHead className="font-bold">Date</TableHead>
+                        <TableHead className="font-bold">Month</TableHead>
+                        <TableHead className="font-bold text-right">Amount Deposited</TableHead>
+                        <TableHead className="font-bold text-right">Total (Cumulative)</TableHead>
+                        <TableHead className="text-center font-bold">Status & Action</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {rdRows.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={6} className="p-0">
+                            <TableEmptyState message="No installment rows found for this RD account" />
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        rdRows.map((row) => (
+                          <TableRow
+                            key={row.id}
+                            className={row.isPaid ? "bg-emerald-50/20" : "hover:bg-slate-50/50"}
+                          >
+                            {/* 1. SL Number */}
+                            <TableCell className="text-center font-mono font-bold text-slate-600">
+                              {row.displaySl}
+                            </TableCell>
+
+                            {/* 2. Date: editable input for pending row or shows paid date */}
+                            <TableCell>
+                              {row.isPaid ? (
+                                <span className="font-medium text-slate-700">
+                                  {row.paidAt
+                                    ? new Date(row.paidAt).toLocaleDateString("en-IN")
+                                    : row.defaultDateStr}
+                                </span>
+                              ) : (
+                                <input
+                                  type="date"
+                                  value={row.enteredDate}
+                                  onChange={(e) =>
+                                    setCustomDates({
+                                      ...customDates,
+                                      [row.installmentNumber]: e.target.value,
+                                    })
+                                  }
+                                  className="text-xs px-2 py-1 border border-slate-300 rounded-md focus:ring-1 focus:ring-indigo-500 bg-white"
+                                />
+                              )}
+                            </TableCell>
+
+                            {/* 3. Month: e.g. January 2026 */}
+                            <TableCell className="font-semibold text-slate-900">
+                              {row.monthName}
+                            </TableCell>
+
+                            {/* 4. Amount Deposited: maker can enter month basis below in the row */}
+                            <TableCell className="text-right">
+                              {row.isPaid ? (
+                                <span className="font-bold text-emerald-800">
+                                  ₹{Number(row.amountPaid).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center gap-1 justify-end">
+                                  <span className="text-xs text-slate-400">₹</span>
+                                  <input
+                                    type="number"
+                                    step="50"
+                                    min="1"
+                                    value={row.enteredAmount}
+                                    onChange={(e) =>
+                                      setCustomAmounts({
+                                        ...customAmounts,
+                                        [row.installmentNumber]: e.target.value,
+                                      })
+                                    }
+                                    className="w-24 text-right text-xs px-2 py-1 border border-slate-300 rounded-md focus:ring-1 focus:ring-indigo-500 font-bold bg-white"
+                                  />
+                                </div>
+                              )}
+                            </TableCell>
+
+                            {/* 5. Total: running cumulative total */}
+                            <TableCell className="text-right font-black text-indigo-950">
+                              ₹{row.runningTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                            </TableCell>
+
+                            {/* 6. Status & Action */}
+                            <TableCell className="text-center">
+                              {row.isPaid ? (
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <Badge variant="success" className="text-[11px] font-bold">
+                                    <Check className="h-3 w-3 mr-1" />
+                                    PAID
+                                  </Badge>
+                                  {row.receiptNumber && (
+                                    <span className="text-[10px] text-slate-400 font-mono">
+                                      ({row.receiptNumber})
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-center gap-2">
+                                  <Button
+                                    size="sm"
+                                    disabled={isLoading || activeRdAccount.status !== "ACTIVE"}
+                                    onClick={() =>
+                                      handleDepositRdInstallment(
+                                        row.installmentNumber,
+                                        row.enteredAmount,
+                                        row.enteredDate
+                                      )
+                                    }
+                                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-3 py-1 h-7"
+                                  >
+                                    Deposit / Record
+                                  </Button>
+                                  <Badge variant="neutral" className="text-[10px] bg-slate-50 text-slate-500">
+                                    Checker Dual Control
+                                  </Badge>
+                                </div>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+
+              {/* BELOW THE TABLE: INPUT BAR FOR CLOSING RD */}
+              <Card className="border-2 border-indigo-200 bg-gradient-to-r from-slate-50 via-indigo-50/20 to-white shadow-md">
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-base font-black text-indigo-950 flex items-center gap-2">
+                      <CreditCard className="h-5 w-5 text-indigo-600" />
+                      Recurring Deposit Settlement & Closure Desk
+                    </CardTitle>
+                    <Badge variant="info" className="bg-white text-indigo-700 font-bold">
+                      Total Deposited: ₹{totalRdDepositedSoFar.toLocaleString("en-IN")}
+                    </Badge>
+                  </div>
+                  <CardDescription className="text-xs text-slate-600">
+                    For full maturity (e.g. if total deposit is ₹12,000, maker can enter ₹14,000 to close RD).
+                    Choose time to close (e.g. if RD is done Jan–Apr, choose June for maturity) and click Close.
+                  </CardDescription>
+                </CardHeader>
+
+                <CardContent className="pt-2">
+                  {activeRdAccount.status === "MATURED" || activeRdAccount.status === "PREMATURE_CLOSED" ? (
+                    <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0" />
+                        <div>
+                          <p className="font-bold text-sm">
+                            RD Account #{activeRdAccount.accountNumber} is already {activeRdAccount.status}
+                          </p>
+                          <p className="text-xs text-emerald-700">
+                            Closed on {activeRdAccount.closureDate || activeRdAccount.maturityDate} with payout of ₹
+                            {Number(activeRdAccount.closureAmount || activeRdAccount.projectedMaturityValue).toLocaleString("en-IN")}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 items-end">
+                      {/* 1. Enter Closing Amount */}
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Closing / Maturity Amount (₹)
+                        </label>
+                        <input
+                          type="number"
+                          step="100"
+                          value={rdClosingAmount}
+                          onChange={(e) => setRdClosingAmount(e.target.value)}
+                          placeholder={`e.g. ${(totalRdDepositedSoFar * 1.15).toFixed(0)}`}
+                          className="w-full text-sm font-bold text-indigo-950 px-3 py-2 border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      {/* 2. Choose Time / Month to close */}
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Choose Time / Month to Close
+                        </label>
+                        <input
+                          type="date"
+                          value={rdClosingDate}
+                          onChange={(e) => setRdClosingDate(e.target.value)}
+                          className="w-full text-sm px-3 py-2 border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      {/* 3. Payout Destination */}
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Disburse Payout Via
+                        </label>
+                        <div className="flex gap-2">
+                          <select
+                            value={rdClosingDestination}
+                            onChange={(e) =>
+                              setRdClosingDestination(e.target.value as "CASH" | "SAVINGS")
+                            }
+                            className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
+                          >
+                            <option value="CASH">Cash Desk</option>
+                            <option value="SAVINGS">Savings Account</option>
+                          </select>
+
+                          {rdClosingDestination === "SAVINGS" ? (
+                            <select
+                              value={rdClosingSavingsId}
+                              onChange={(e) => setRdClosingSavingsId(e.target.value)}
+                              className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
+                            >
+                              <option value="">Select Savings...</option>
+                              {savingsAccounts
+                                .filter((s) => s.customerId === selectedRdCustomer.id)
+                                .map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.accountNumber}
+                                  </option>
+                                ))}
+                            </select>
+                          ) : (
+                            <select
+                              value={rdClosingCashId}
+                              onChange={(e) => setRdClosingCashId(e.target.value)}
+                              className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
+                            >
+                              {cashAccounts.map((ca) => (
+                                <option key={ca.id} value={ca.id}>
+                                  {ca.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 4. Close Button */}
+                      <div>
+                        <Button
+                          disabled={isLoading}
+                          onClick={handleCloseRd}
+                          className="w-full bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-sm py-2 shadow-sm"
+                        >
+                          {isLoading ? "Closing RD..." : "Close RD & Disburse"}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Modal: Create Deposit Product */}
-      {isProductModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-lg w-full overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex justify-between items-center">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">New Term Deposit Product</h3>
-                <p className="text-xs text-slate-500">Configure interest rates, terms, and penalty rules</p>
-              </div>
-              <button onClick={() => setIsProductModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleCreateProduct} className="p-5 space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Product Code</label>
+      {/* ==================================================== */}
+      {/* TAB 2: FD (FIXED DEPOSIT CERTIFICATE) */}
+      {/* ==================================================== */}
+      {activeTab === "FD" && (
+        <div className="space-y-6">
+          {/* Customer Selection Card */}
+          <Card className="border border-slate-200 shadow-sm print:hidden">
+            <CardHeader className="pb-3 border-b border-slate-100">
+              <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <User className="h-4 w-4 text-indigo-600" />
+                Select Customer for Fixed Deposit (FD) Certificate
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-500">
+                Choose customer to generate an authentic Fixed Deposit Certificate or view existing certificates.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-4 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                   <input
                     type="text"
-                    value={productForm.code}
-                    onChange={(e) => setProductForm({ ...productForm, code: e.target.value })}
-                    className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
+                    value={fdCustomerSearch}
+                    onChange={(e) => setFdCustomerSearch(e.target.value)}
+                    placeholder="Search customer by name, code or mobile..."
+                    className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Deposit Type</label>
-                  <select
-                    value={productForm.productType}
-                    onChange={(e) => setProductForm({ ...productForm, productType: e.target.value as "FD" | "RD" })}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold"
-                  >
-                    <option value="FD">Fixed Deposit (FD)</option>
-                    <option value="RD">Recurring Deposit (RD)</option>
-                  </select>
-                </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Product Name</label>
-                <input
-                  type="text"
-                  value={productForm.name}
-                  onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Annual Interest Rate (%)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={productForm.interestRate}
-                    onChange={(e) => setProductForm({ ...productForm, interestRate: e.target.value })}
-                    className="w-full text-xs p-2 font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Term (Months)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="600"
-                    value={productForm.termMonths}
-                    onChange={(e) => setProductForm({ ...productForm, termMonths: parseInt(e.target.value, 10) })}
-                    className="w-full text-xs p-2 font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Min Principal (₹)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    value={productForm.minPrincipal}
-                    onChange={(e) => setProductForm({ ...productForm, minPrincipal: e.target.value })}
-                    className="w-full text-xs p-2 font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Max Principal (₹)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    value={productForm.maxPrincipal}
-                    onChange={(e) => setProductForm({ ...productForm, maxPrincipal: e.target.value })}
-                    className="w-full text-xs p-2 font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Premature Penalty Rate (%)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={productForm.prematurePenaltyRate}
-                    onChange={(e) => setProductForm({ ...productForm, prematurePenaltyRate: e.target.value })}
-                    className="w-full text-xs p-2 font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Installment Frequency</label>
-                  <select
-                    value={productForm.installmentFrequency}
-                    onChange={(e) => setProductForm({ ...productForm, installmentFrequency: e.target.value })}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="MONTHLY">Monthly</option>
-                    <option value="WEEKLY">Weekly</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsProductModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" isLoading={isLoading}>
-                  Save Product Scheme
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Open Term Deposit Account */}
-      {isOpenAccountModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-lg w-full overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex justify-between items-center">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">Open Term Deposit Account</h3>
-                <p className="text-xs text-slate-500">Collect opening deposit and create schedule</p>
-              </div>
-              <button onClick={() => setIsOpenAccountModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleOpenAccount} className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Select Customer</label>
                 <select
-                  value={openForm.customerId}
-                  onChange={(e) => setOpenForm({ ...openForm, customerId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  required
+                  value={selectedFdCustomer?.id || ""}
+                  onChange={(e) => {
+                    const cust = customers.find((c) => c.id === e.target.value) || null;
+                    setSelectedFdCustomer(cust);
+                    setSelectedFdAccountId(null);
+                    setIsFdApproved(false);
+                  }}
+                  className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-xs"
                 >
-                  {customers.map((c) => (
+                  <option value="">-- Choose from {filteredFdCustomers.length} customers --</option>
+                  {filteredFdCustomers.slice(0, 50).map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.fullName} ({c.customerCode})
                     </option>
@@ -915,604 +1633,943 @@ export function DepositsClient({
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Deposit Product Scheme</label>
-                <select
-                  value={openForm.productId}
-                  onChange={(e) => setOpenForm({ ...openForm, productId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  required
-                >
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      [{p.productType}] {p.name} - {p.interestRate}% ({p.termMonths}M)
-                    </option>
-                  ))}
-                </select>
+              {/* Customer Selected Pills / Existing FDs */}
+              {selectedFdCustomer && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="h-9 w-9 rounded-full bg-slate-800 text-white flex items-center justify-center font-bold text-xs">
+                      {selectedFdCustomer.fullName.slice(0, 2).toUpperCase()}
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">
+                        {selectedFdCustomer.fullName} ({selectedFdCustomer.customerCode})
+                      </p>
+                      <p className="text-[11px] text-slate-500">Phone: {selectedFdCustomer.phone}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {customerFdAccounts.map((fd) => (
+                      <button
+                        key={fd.id}
+                        onClick={() => {
+                          setSelectedFdAccountId(fd.id);
+                          setFdCertForm({
+                            principalAmount: fd.principal,
+                            termMonths: computeMonthsBetween(fd.depositDate, fd.maturityDate),
+                            maturityAmount: fd.projectedMaturityValue,
+                            nomineeName: fd.nomineeName || "",
+                            nomineeRelation: fd.nomineeRelation || "Spouse",
+                            depositDate: fd.depositDate,
+                            maturityDate: fd.maturityDate,
+                            cashAccountId: cashAccounts[0]?.id || "",
+                          });
+                          setIsFdApproved(true);
+                        }}
+                        className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition ${
+                          selectedFdAccountId === fd.id
+                            ? "bg-indigo-600 text-white border-indigo-600"
+                            : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                        }`}
+                      >
+                        {fd.accountNumber} (₹{Number(fd.principal).toLocaleString("en-IN")})
+                      </button>
+                    ))}
+
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setSelectedFdAccountId(null);
+                        setFdCertForm(getDefaultFdForm());
+                        setIsFdApproved(false);
+                      }}
+                      className="text-xs bg-white text-indigo-700 border-indigo-300"
+                    >
+                      + New FD Certificate
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* FD CERTIFICATE FORMAT (ON SCREEN & PRINTABLE) */}
+          {selectedFdCustomer ? (
+            <div className="space-y-4">
+              {/* Action Toolbar above Certificate */}
+              <div className="flex items-center justify-between print:hidden">
+                <div className="flex items-center gap-2">
+                  <Badge variant={isFdApproved ? "success" : "neutral"} className="text-xs font-bold">
+                    {isFdApproved ? "✓ Certificate Approved" : "Maker Draft Mode"}
+                  </Badge>
+                  {activeFdAccount && (
+                    <span className="text-xs text-slate-500 font-mono">
+                      Ref #{activeFdAccount.accountNumber}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {!selectedFdAccountId && (
+                    <Button
+                      size="sm"
+                      onClick={handleIssueFdCertificate}
+                      disabled={isLoading}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs"
+                    >
+                      {isLoading ? "Saving..." : "Save & Register Certificate"}
+                    </Button>
+                  )}
+
+                  {!isFdApproved && selectedFdAccountId && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setIsFdApproved(true);
+                        setSuccessMsg("Certificate approved by authorized checker!");
+                      }}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 mr-1" />
+                      Approve Certificate
+                    </Button>
+                  )}
+
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => window.print()}
+                    className="border-slate-300 hover:bg-slate-100 font-bold text-xs flex items-center gap-1.5"
+                  >
+                    <Printer className="h-4 w-4 text-slate-600" />
+                    Download / Print Certificate
+                  </Button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Account Number</label>
+              {/* The Official Certificate Box */}
+              <div
+                id="printable-fd-certificate"
+                className="bg-gradient-to-br from-amber-50/20 via-white to-slate-50/40 p-8 sm:p-12 rounded-2xl border-4 border-double border-amber-800/40 shadow-xl text-slate-900 relative"
+              >
+                {/* Decorative Inner Border */}
+                <div className="border border-amber-700/30 p-6 sm:p-8 rounded-xl space-y-6">
+                  {/* Certificate Top Header */}
+                  <div className="text-center space-y-1.5 pb-4 border-b-2 border-amber-700/20">
+                    {companyInfo.companyLogo ? (
+                      <img
+                        src={companyInfo.companyLogo}
+                        alt={companyInfo.companyName}
+                        className="h-14 w-auto mx-auto object-contain mb-1"
+                      />
+                    ) : (
+                      <div className="inline-flex items-center justify-center p-2 rounded-full bg-amber-100 text-amber-900 mb-1">
+                        <Award className="h-8 w-8" />
+                      </div>
+                    )}
+                    <h2 className="text-xl sm:text-2xl font-black uppercase tracking-wide text-slate-900">
+                      {companyInfo.companyName}
+                    </h2>
+                    {(companyInfo.companyAddress || companyInfo.phoneNumber || companyInfo.companyRegistrationDetails) && (
+                      <p className="text-[11px] text-slate-600 max-w-xl mx-auto leading-snug">
+                        {[
+                          companyInfo.companyAddress,
+                          companyInfo.phoneNumber ? `Tel: ${companyInfo.phoneNumber}` : "",
+                          companyInfo.companyRegistrationDetails,
+                        ]
+                          .filter(Boolean)
+                          .join(" • ")}
+                      </p>
+                    )}
+                    <div className="pt-2">
+                      <h3 className="text-2xl sm:text-3xl font-black uppercase tracking-wider text-slate-900 font-serif">
+                        Fixed Deposit Certificate
+                      </h3>
+                      <p className="text-xs uppercase font-extrabold tracking-widest text-amber-800">
+                        Term Deposit Receipt & Guarantee Certificate
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap justify-between items-center text-xs text-slate-500 pt-2 font-mono gap-2">
+                      <span>
+                        FDR NO:{" "}
+                        <strong>
+                          {activeFdAccount?.accountNumber || "NEW (Auto-assigned)"}
+                        </strong>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        DATE:{" "}
+                        {selectedFdAccountId ? (
+                          <strong>{fdCertForm.depositDate}</strong>
+                        ) : (
+                          <>
+                            <input
+                              type="date"
+                              value={fdCertForm.depositDate}
+                              onChange={(e) => handleFdDepositDateChange(e.target.value)}
+                              className="px-1.5 py-0.5 text-xs font-bold border border-amber-300 rounded bg-white text-slate-800 print:hidden"
+                            />
+                            <strong className="hidden print:inline">{fdCertForm.depositDate}</strong>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Depositor Statement */}
+                  <p className="text-sm text-slate-700 leading-relaxed font-serif">
+                    This is to certify that{" "}
+                    <strong className="text-slate-950 font-sans uppercase underline decoration-amber-500">
+                      {selectedFdCustomer.fullName}
+                    </strong>{" "}
+                    (Customer Code: <strong>{selectedFdCustomer.customerCode}</strong>, Phone:{" "}
+                    <strong>{selectedFdCustomer.phone}</strong>) has deposited with{" "}
+                    <strong>{companyInfo.companyName}</strong> the sum and terms specified below:
+                  </p>
+
+                  {/* Certificate Form Inputs (Editable when creating, display read-only when viewing) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 bg-amber-50/30 rounded-xl border border-amber-200/60 font-sans">
+                    {/* 1. Capital Amount */}
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-900 mb-1">
+                        Capital Amount (₹)
+                      </label>
+                      {selectedFdAccountId ? (
+                        <p className="text-lg font-black text-slate-900">
+                          ₹{Number(fdCertForm.principalAmount).toLocaleString("en-IN")}
+                        </p>
+                      ) : (
+                        <input
+                          type="number"
+                          step="any"
+                          min="1"
+                          value={fdCertForm.principalAmount}
+                          onChange={(e) =>
+                            setFdCertForm({ ...fdCertForm, principalAmount: e.target.value })
+                          }
+                          className="w-full text-base font-black text-slate-900 px-2.5 py-1.5 border border-amber-300 rounded-lg bg-white"
+                          required
+                        />
+                      )}
+                      <p className="text-[10px] text-amber-800 font-serif italic mt-0.5">
+                        {numberToWords(parseFloat(fdCertForm.principalAmount))}
+                      </p>
+                    </div>
+
+                    {/* 2. Time Period */}
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-900 mb-1">
+                        Time Period (Months)
+                      </label>
+                      {selectedFdAccountId ? (
+                        <p className="text-base font-bold text-slate-800">
+                          {fdCertForm.termMonths} Months
+                        </p>
+                      ) : (
+                        <input
+                          type="number"
+                          min="1"
+                          max="240"
+                          value={fdCertForm.termMonths}
+                          onChange={(e) => handleFdTermChange(e.target.value)}
+                          className="w-full text-sm font-bold text-slate-800 px-2.5 py-1.5 border border-amber-300 rounded-lg bg-white"
+                          required
+                        />
+                      )}
+                    </div>
+
+                    {/* 3. Maturity Amount */}
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-emerald-900 mb-1">
+                        Maturity Amount (₹)
+                      </label>
+                      {selectedFdAccountId ? (
+                        <p className="text-lg font-black text-emerald-800">
+                          ₹{Number(fdCertForm.maturityAmount).toLocaleString("en-IN")}
+                        </p>
+                      ) : (
+                        <input
+                          type="number"
+                          step="any"
+                          min="1"
+                          value={fdCertForm.maturityAmount}
+                          onChange={(e) =>
+                            setFdCertForm({ ...fdCertForm, maturityAmount: e.target.value })
+                          }
+                          className="w-full text-base font-black text-emerald-800 px-2.5 py-1.5 border border-emerald-300 rounded-lg bg-white"
+                          required
+                        />
+                      )}
+                      <div className="text-[10px] text-emerald-700 font-serif italic mt-1 flex items-center gap-1.5 flex-wrap">
+                        <span>Matures on</span>
+                        {selectedFdAccountId ? (
+                          <span>{fdCertForm.maturityDate}</span>
+                        ) : (
+                          <>
+                            <input
+                              type="date"
+                              value={fdCertForm.maturityDate}
+                              onChange={(e) =>
+                                setFdCertForm({ ...fdCertForm, maturityDate: e.target.value })
+                              }
+                              className="px-1.5 py-0.5 text-[10px] font-sans not-italic border border-emerald-300 rounded bg-white text-emerald-900 print:hidden"
+                            />
+                            <span className="hidden print:inline">{fdCertForm.maturityDate}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Nominee Details Section */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-slate-50/80 rounded-xl border border-slate-200 text-xs">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        Nominee Name
+                      </label>
+                      {selectedFdAccountId ? (
+                        <p className="text-sm font-bold text-slate-900">
+                          {fdCertForm.nomineeName || "Not Nominated"}
+                        </p>
+                      ) : (
+                        <input
+                          type="text"
+                          value={fdCertForm.nomineeName}
+                          onChange={(e) =>
+                            setFdCertForm({ ...fdCertForm, nomineeName: e.target.value })
+                          }
+                          placeholder="Full name of nominee"
+                          className="w-full text-sm px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                        />
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        Nominee Relationship
+                      </label>
+                      {selectedFdAccountId ? (
+                        <p className="text-sm font-bold text-slate-900">
+                          {fdCertForm.nomineeRelation || "-"}
+                        </p>
+                      ) : (
+                        <select
+                          value={fdCertForm.nomineeRelation}
+                          onChange={(e) =>
+                            setFdCertForm({ ...fdCertForm, nomineeRelation: e.target.value })
+                          }
+                          className="w-full text-sm px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                        >
+                          <option value="Spouse">Spouse</option>
+                          <option value="Son">Son</option>
+                          <option value="Daughter">Daughter</option>
+                          <option value="Father">Father</option>
+                          <option value="Mother">Mother</option>
+                          <option value="Brother">Brother</option>
+                          <option value="Sister">Sister</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Signatures & Seal Block */}
+                  <div className="pt-8 flex justify-between items-end border-t border-dashed border-amber-700/30 text-xs">
+                    <div className="text-center space-y-1">
+                      <div className="w-36 border-b border-slate-800 pb-1 font-mono font-semibold text-slate-700">
+                        {currentUserRole || "Maker Desk"}
+                      </div>
+                      <p className="font-bold text-[11px] text-slate-500 uppercase">Prepared By (Maker)</p>
+                    </div>
+
+                    {/* Official Seal Badge */}
+                    <div className="text-center px-4">
+                      <div className="h-16 w-16 mx-auto rounded-full border-2 border-dashed border-amber-700/60 flex items-center justify-center text-[10px] uppercase font-bold text-amber-800 leading-tight">
+                        Official Seal
+                      </div>
+                    </div>
+
+                    <div className="text-center space-y-1">
+                      <div className="w-40 border-b border-slate-800 pb-1 font-mono font-semibold text-emerald-800">
+                        {isFdApproved ? "✓ Authorized Checker" : "Pending Sign-Off"}
+                      </div>
+                      <p className="font-bold text-[11px] text-slate-500 uppercase">Authorized Signatory</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="p-8 text-center border border-dashed rounded-xl border-slate-200 text-slate-500 text-sm">
+              Please select a customer above to view or issue an authentic Fixed Deposit Certificate.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* TAB 3: WITHDRAW (MATURITY & PREMATURE CLOSURE DESK) */}
+      {/* ==================================================== */}
+      {activeTab === "withdraw" && (
+        <div className="space-y-6">
+          {/* Customer Selection for Withdrawal */}
+          <Card className="border border-slate-200 shadow-sm">
+            <CardHeader className="pb-3 border-b border-slate-100">
+              <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <CreditCard className="h-4 w-4 text-indigo-600" />
+                Withdrawal & Settlement Desk (RD & FD)
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-500">
+                Settle maturity payout or premature withdrawal for customer Fixed Deposit and Recurring Deposit accounts.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-4 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                   <input
                     type="text"
-                    value={openForm.accountNumber}
-                    onChange={(e) => setOpenForm({ ...openForm, accountNumber: e.target.value })}
-                    className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
+                    value={withdrawSearch}
+                    onChange={(e) => setWithdrawSearch(e.target.value)}
+                    placeholder="Search customer with active deposit accounts..."
+                    className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Deposit Amount / Installment (₹)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={openForm.principal}
-                    onChange={(e) => setOpenForm({ ...openForm, principal: e.target.value })}
-                    className="w-full text-xs font-mono font-bold p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-blue-700"
-                    required
-                  />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Deposit Date</label>
-                  <input
-                    type="date"
-                    value={openForm.depositDate}
-                    onChange={(e) => setOpenForm({ ...openForm, depositDate: e.target.value })}
-                    className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Payout Instruction</label>
-                  <select
-                    value={openForm.payoutInstruction}
-                    onChange={(e) => setOpenForm({ ...openForm, payoutInstruction: e.target.value })}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="PAYOUT_TO_SAVINGS">Credit to Savings</option>
-                    <option value="PAYOUT_TO_BANK">Payout in Cash/Bank</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Receipt Cash Desk</label>
                 <select
-                  value={openForm.cashAccountId}
-                  onChange={(e) => setOpenForm({ ...openForm, cashAccountId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  value={selectedWithdrawCustomer?.id || ""}
+                  onChange={(e) => {
+                    const cust = customers.find((c) => c.id === e.target.value) || null;
+                    setSelectedWithdrawCustomer(cust);
+                    setSelectedWithdrawAccountId(null);
+                  }}
+                  className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-xs"
                 >
-                  {cashAccounts.map((c) => (
+                  <option value="">-- Choose from {filteredWithdrawCustomers.length} depositors --</option>
+                  {filteredWithdrawCustomers.slice(0, 50).map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({c.code}) - Balance: ₹{Number(c.balance).toFixed(2)}
+                      {c.fullName} ({c.customerCode})
                     </option>
                   ))}
                 </select>
-                <p className="text-[11px] text-slate-400 mt-1">Atomically credits Deposit Liability (GL 2002 for RD, 2003 for FD).</p>
               </div>
 
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsOpenAccountModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" isLoading={isLoading}>
-                  Open & Collect
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Account Lifecycle Management */}
-      {isDetailModal && detailedAccount && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex justify-between items-center bg-slate-50">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-bold text-slate-900 text-base">{detailedAccount.accountNumber}</h3>
-                  <Badge variant={detailedAccount.product.productType === "FD" ? "info" : "warning"}>
-                    {detailedAccount.product.productType}
-                  </Badge>
-                  <Badge variant={detailedAccount.status === "ACTIVE" ? "success" : "neutral"}>
-                    {detailedAccount.status}
-                  </Badge>
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {detailedAccount.customer.fullName} ({detailedAccount.customer.customerCode}) &bull; {detailedAccount.product.name}
-                </p>
-              </div>
-              <button onClick={() => setIsDetailModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Account Summary Strip */}
-            <div className="p-5 border-b border-slate-200 bg-white grid grid-cols-4 gap-4 text-xs">
-              <div>
-                <span className="text-slate-400 font-medium">Current Balance</span>
-                <p className="font-bold text-base text-blue-600">₹{Number(detailedAccount.currentBalance).toFixed(2)}</p>
-              </div>
-              <div>
-                <span className="text-slate-400 font-medium">Interest Rate</span>
-                <p className="font-bold text-emerald-600">{detailedAccount.interestRate}% p.a.</p>
-              </div>
-              <div>
-                <span className="text-slate-400 font-medium">Maturity Date</span>
-                <p className="font-bold text-slate-800">{detailedAccount.maturityDate}</p>
-              </div>
-              <div>
-                <span className="text-slate-400 font-medium">Projected Maturity</span>
-                <p className="font-bold text-base text-emerald-600">₹{Number(detailedAccount.projectedMaturityValue).toFixed(2)}</p>
-              </div>
-            </div>
-
-            {/* Lifecycle Action Bar */}
-            {detailedAccount.status === "ACTIVE" && (
-              <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setInterestForm({
-                      accrualPeriod: new Date().toISOString().slice(0, 7),
-                      calculationDate: new Date().toISOString().slice(0, 10),
-                    });
-                    setIsInterestModal(true);
-                  }}
-                  className="text-xs text-amber-700 border-amber-300 hover:bg-amber-50"
-                >
-                  <Percent className="w-3.5 h-3.5 mr-1" />
-                  Post Monthly Accrual
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    const custSavings = savingsAccounts.find((s) => s.customerId === detailedAccount.customer.id);
-                    setPayoutForm({
-                      savingsAccountId: custSavings?.id || "",
-                      cashAccountId: cashAccounts[0]?.id || "",
-                      payoutDate: new Date().toISOString().slice(0, 10),
-                    });
-                    setIsPayoutModal(true);
-                  }}
-                  className="text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
-                  Maturity Payout Settlement
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setPrematureForm({
-                      closureDate: new Date().toISOString().slice(0, 10),
-                      cashAccountId: cashAccounts[0]?.id || "",
-                      reason: "",
-                    });
-                    setIsPrematureCloseModal(true);
-                  }}
-                  className="text-xs text-rose-700 border-rose-300 hover:bg-rose-50"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5 mr-1" />
-                  Premature Closure
-                </Button>
-              </div>
-            )}
-
-            {/* Schedule / Postings Table */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {detailedAccount.product.productType === "RD" && (
-                <div>
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
-                    Recurring Installment Amortization Schedule
-                  </h4>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>#</TableHead>
-                        <TableHead>Due Date</TableHead>
-                        <TableHead className="text-right">Amount Due</TableHead>
-                        <TableHead className="text-right">Amount Paid</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Receipt Ref</TableHead>
-                        <TableHead className="text-right">Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {detailedAccount.rdInstallments?.map((inst) => (
-                        <TableRow key={inst.id}>
-                          <TableCell className="font-mono text-xs font-semibold">{inst.installmentNumber}</TableCell>
-                          <TableCell className="text-xs font-mono text-slate-600">
-                            {new Date(inst.dueDate).toISOString().slice(0, 10)}
-                          </TableCell>
-                          <TableCell className="text-right font-mono text-xs font-bold text-slate-800">
-                            ₹{Number(inst.amountDue).toFixed(2)}
-                          </TableCell>
-                          <TableCell className="text-right font-mono text-xs font-bold text-emerald-700">
-                            ₹{Number(inst.amountPaid).toFixed(2)}
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={inst.status === "PAID" ? "success" : "warning"}>
-                              {inst.status}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-xs font-mono text-slate-400">
-                            {inst.receiptNumber || "-"}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            {inst.status === "PENDING" && detailedAccount.status === "ACTIVE" && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => {
-                                  setSelectedInstallment(inst);
-                                  setInstallmentForm({
-                                    installmentNumber: inst.installmentNumber,
-                                    amount: inst.amountDue,
-                                    transactionRef: `RD-${detailedAccount.accountNumber}-${inst.installmentNumber}`,
-                                    cashAccountId: cashAccounts[0]?.id || "",
-                                  });
-                                  setIsPayInstallmentModal(true);
-                                }}
-                                className="h-6 px-2 text-[11px] text-emerald-700 border-emerald-300 hover:bg-emerald-50"
-                              >
-                                Collect
-                              </Button>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
-                  Periodic Deposit Interest Postings
-                </h4>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Period</TableHead>
-                      <TableHead>Calculation Date</TableHead>
-                      <TableHead className="text-right">Balance Basis</TableHead>
-                      <TableHead className="text-right">Rate %</TableHead>
-                      <TableHead className="text-right">Interest Amount</TableHead>
-                      <TableHead>Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {detailedAccount.interestPostings?.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={6} className="p-0">
-                          <TableEmptyState message="No interest postings yet. Monthly interest accruals will appear here." />
-                        </TableCell>
-                      </TableRow>
+              {/* Show Depositor's Accounts to choose */}
+              {selectedWithdrawCustomer && (
+                <div className="space-y-3 pt-2">
+                  <label className="text-xs font-bold text-slate-700 block">
+                    Active Term Deposit Accounts for {selectedWithdrawCustomer.fullName}:
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    {customerWithdrawAccounts.length === 0 ? (
+                      <p className="text-xs text-slate-500 italic">No active deposit accounts found.</p>
                     ) : (
-                      detailedAccount.interestPostings?.map((ip) => (
-                        <TableRow key={ip.id}>
-                          <TableCell className="font-mono text-xs font-bold text-slate-800">{ip.accrualPeriod}</TableCell>
-                          <TableCell className="text-xs font-mono text-slate-500">{ip.calculationDate}</TableCell>
-                          <TableCell className="text-right font-mono text-xs text-slate-700">₹{Number(ip.balanceBasis).toFixed(2)}</TableCell>
-                          <TableCell className="text-right font-mono text-xs text-emerald-600">{ip.rateApplied}%</TableCell>
-                          <TableCell className="text-right font-mono text-xs font-bold text-emerald-700">
-                            +₹{Number(ip.interestAmount).toFixed(2)}
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant="success">{ip.status}</Badge>
-                          </TableCell>
-                        </TableRow>
+                      customerWithdrawAccounts.map((acc) => (
+                        <div
+                          key={acc.id}
+                          onClick={() => {
+                            setSelectedWithdrawAccountId(acc.id);
+                            setWithdrawPayoutAmount(acc.projectedMaturityValue);
+                          }}
+                          className={`p-3.5 rounded-xl border cursor-pointer transition ${
+                            selectedWithdrawAccountId === acc.id
+                              ? "bg-indigo-50/70 border-indigo-500 shadow-xs ring-1 ring-indigo-500"
+                              : "bg-white border-slate-200 hover:border-slate-300"
+                          }`}
+                        >
+                          <div className="flex justify-between items-center mb-1">
+                            <span className="font-mono font-bold text-xs text-slate-900">
+                              {acc.accountNumber}
+                            </span>
+                            <Badge
+                              variant={acc.product.productType === "FD" ? "info" : "neutral"}
+                              className="text-[10px] font-bold"
+                            >
+                              {acc.product.productType}
+                            </Badge>
+                          </div>
+                          <p className="text-xs text-slate-600 font-medium">
+                            {acc.product.productType === "FD"
+                              ? "Fixed Deposit Certificate"
+                              : `Scheme: ${acc.product.name}`}
+                          </p>
+                          <div className="flex justify-between items-center pt-2 text-xs">
+                            <span className="text-slate-500">Balance:</span>
+                            <span className="font-bold text-emerald-700">
+                              ₹{Number(acc.currentBalance).toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                        </div>
                       ))
                     )}
-                  </TableBody>
-                </Table>
-              </div>
-            </div>
-
-            <div className="p-4 border-t border-slate-200 bg-slate-50 flex justify-end">
-              <Button size="sm" variant="outline" onClick={() => setIsDetailModal(false)}>
-                Close
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Pay RD Installment */}
-      {isPayInstallmentModal && detailedAccount && selectedInstallment && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex justify-between items-center bg-emerald-50/50">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">Collect Installment #{selectedInstallment.installmentNumber}</h3>
-                <p className="text-xs text-slate-500">{detailedAccount.accountNumber} ({detailedAccount.customer.fullName})</p>
-              </div>
-              <button onClick={() => setIsPayInstallmentModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handlePayInstallment} className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Installment Amount (₹)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={installmentForm.amount}
-                  onChange={(e) => setInstallmentForm({ ...installmentForm, amount: e.target.value })}
-                  className="w-full text-base font-bold font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-emerald-800"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Receipt Reference</label>
-                <input
-                  type="text"
-                  value={installmentForm.transactionRef}
-                  onChange={(e) => setInstallmentForm({ ...installmentForm, transactionRef: e.target.value })}
-                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Cash / Bank Account</label>
-                <select
-                  value={installmentForm.cashAccountId}
-                  onChange={(e) => setInstallmentForm({ ...installmentForm, cashAccountId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  {cashAccounts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.code}) - Balance: ₹{Number(c.balance).toFixed(2)}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-400 mt-1">Debits Cash and credits RD Liability (GL 2002).</p>
-              </div>
-
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsPayInstallmentModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" className="bg-emerald-600 hover:bg-emerald-700" isLoading={isLoading}>
-                  Confirm Payment
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Post Periodic Interest */}
-      {isInterestModal && detailedAccount && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex justify-between items-center bg-amber-50/50">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">Post Term Deposit Interest</h3>
-                <p className="text-xs text-slate-500">{detailedAccount.accountNumber} ({detailedAccount.product.productType})</p>
-              </div>
-              <button onClick={() => setIsInterestModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handlePostInterest} className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Accrual Period (YYYY-MM)</label>
-                <input
-                  type="month"
-                  value={interestForm.accrualPeriod}
-                  onChange={(e) => setInterestForm({ ...interestForm, accrualPeriod: e.target.value })}
-                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  required
-                />
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Credits deposit liability and debits 5004 Interest Expense on Member Deposits.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Calculation Date</label>
-                <input
-                  type="date"
-                  value={interestForm.calculationDate}
-                  onChange={(e) => setInterestForm({ ...interestForm, calculationDate: e.target.value })}
-                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  required
-                />
-              </div>
-
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsInterestModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" className="bg-amber-600 hover:bg-amber-700 text-white" isLoading={isLoading}>
-                  Post Accrual
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Maturity Payout Settlement */}
-      {isPayoutModal && detailedAccount && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex justify-between items-center bg-emerald-50/50">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">Settle Maturity Payout</h3>
-                <p className="text-xs text-slate-500">{detailedAccount.accountNumber} &bull; Matures to ₹{Number(detailedAccount.projectedMaturityValue).toFixed(2)}</p>
-              </div>
-              <button onClick={() => setIsPayoutModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleMaturityPayout} className="p-5 space-y-4">
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-emerald-700">Projected Maturity Payout:</span>
-                  <span className="font-bold text-slate-900 text-sm">₹{Number(detailedAccount.projectedMaturityValue).toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-emerald-700">Current Balance:</span>
-                  <span className="font-bold text-slate-900">₹{Number(detailedAccount.currentBalance).toFixed(2)}</span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Transfer to Member Savings Account</label>
-                <select
-                  value={payoutForm.savingsAccountId}
-                  onChange={(e) => setPayoutForm({ ...payoutForm, savingsAccountId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value="">-- Disburse in Cash / Bank instead --</option>
-                  {savingsAccounts
-                    .filter((s) => s.customerId === detailedAccount.customer.id)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.accountNumber} - Current Balance: ₹{Number(s.balance).toFixed(2)}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              {!payoutForm.savingsAccountId && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Cash / Bank Disbursal Desk</label>
-                  <select
-                    value={payoutForm.cashAccountId}
-                    onChange={(e) => setPayoutForm({ ...payoutForm, cashAccountId: e.target.value })}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  >
-                    {cashAccounts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.code}) - Balance: ₹{Number(c.balance).toFixed(2)}
-                      </option>
-                    ))}
-                  </select>
+                  </div>
                 </div>
               )}
+            </CardContent>
+          </Card>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Settlement Date</label>
-                <input
-                  type="date"
-                  value={payoutForm.payoutDate}
-                  onChange={(e) => setPayoutForm({ ...payoutForm, payoutDate: e.target.value })}
-                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  required
-                />
-              </div>
+          {/* Withdrawal Settlement Execution Card */}
+          {selectedWithdrawCustomer && activeWithdrawAccount && (
+            <Card className="border border-slate-200 shadow-sm">
+              <CardHeader className="pb-3 border-b border-slate-100">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <TrendingUp className="h-4 w-4 text-emerald-600" />
+                      Execute Withdrawal / Settlement: {activeWithdrawAccount.accountNumber}
+                    </CardTitle>
+                    <CardDescription className="text-xs text-slate-500">
+                      Disburse full maturity settlement or process premature closure with penal interest adjustment.
+                    </CardDescription>
+                  </div>
 
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsPayoutModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" className="bg-emerald-600 hover:bg-emerald-700" isLoading={isLoading}>
-                  Authorize Maturity Settlement
-                </Button>
-              </div>
-            </form>
-          </div>
+                  {/* Mode Toggle */}
+                  <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs">
+                    <button
+                      onClick={() => {
+                        setWithdrawMode("MATURITY");
+                        setWithdrawPayoutAmount(activeWithdrawAccount.projectedMaturityValue);
+                      }}
+                      className={`px-3 py-1.5 rounded-md font-bold transition ${
+                        withdrawMode === "MATURITY"
+                          ? "bg-emerald-600 text-white shadow-xs"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      Full Maturity Payout
+                    </button>
+                    <button
+                      onClick={() => {
+                        setWithdrawMode("PREMATURE");
+                        setWithdrawPayoutAmount(activeWithdrawAccount.currentBalance);
+                      }}
+                      className={`px-3 py-1.5 rounded-md font-bold transition ${
+                        withdrawMode === "PREMATURE"
+                          ? "bg-rose-600 text-white shadow-xs"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      Premature Withdrawal
+                    </button>
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="pt-4">
+                <form onSubmit={handleExecuteWithdrawal} className="space-y-4">
+                  {/* Account overview pills */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-50 rounded-xl text-xs">
+                    <div>
+                      <span className="text-slate-500 block">Product Type</span>
+                      <strong className="text-slate-800">{activeWithdrawAccount.product.productType}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Principal Deposited</span>
+                      <strong className="text-slate-800">
+                        ₹{Number(activeWithdrawAccount.principal).toLocaleString("en-IN")}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Current Balance</span>
+                      <strong className="text-emerald-700">
+                        ₹{Number(activeWithdrawAccount.currentBalance).toLocaleString("en-IN")}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Maturity Date</span>
+                      <strong className="text-slate-800">{activeWithdrawAccount.maturityDate}</strong>
+                    </div>
+                  </div>
+
+                  {/* Form fields */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        {withdrawMode === "MATURITY" ? "Maturity Payout Amount (₹)" : "Premature Closure Amount (₹)"}
+                      </label>
+                      <input
+                        type="number"
+                        step="100"
+                        value={withdrawPayoutAmount}
+                        onChange={(e) => setWithdrawPayoutAmount(e.target.value)}
+                        className="w-full text-base font-extrabold text-slate-900 px-3 py-2 border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Disbursement Date
+                      </label>
+                      <input
+                        type="date"
+                        value={withdrawDate}
+                        onChange={(e) => setWithdrawDate(e.target.value)}
+                        className="w-full text-sm px-3 py-2 border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Disburse To
+                      </label>
+                      <div className="flex gap-2">
+                        <select
+                          value={withdrawDestination}
+                          onChange={(e) => setWithdrawDestination(e.target.value as "CASH" | "SAVINGS")}
+                          className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
+                        >
+                          <option value="CASH">Cash Desk</option>
+                          <option value="SAVINGS">Savings Account</option>
+                        </select>
+
+                        {withdrawDestination === "SAVINGS" ? (
+                          <select
+                            value={withdrawSavingsId}
+                            onChange={(e) => setWithdrawSavingsId(e.target.value)}
+                            className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
+                          >
+                            <option value="">Choose Savings...</option>
+                            {savingsAccounts
+                              .filter((s) => s.customerId === selectedWithdrawCustomer.id)
+                              .map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.accountNumber}
+                                </option>
+                              ))}
+                          </select>
+                        ) : (
+                          <select
+                            value={withdrawCashId}
+                            onChange={(e) => setWithdrawCashId(e.target.value)}
+                            className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
+                          >
+                            {cashAccounts.map((ca) => (
+                              <option key={ca.id} value={ca.id}>
+                                {ca.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {withdrawMode === "PREMATURE" && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Premature Closure Reason
+                      </label>
+                      <input
+                        type="text"
+                        value={prematureReason}
+                        onChange={(e) => setPrematureReason(e.target.value)}
+                        placeholder="State reason for premature withdrawal"
+                        className="w-full text-sm px-3 py-2 border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500"
+                        required
+                      />
+                    </div>
+                  )}
+
+                  <div className="pt-2">
+                    <Button
+                      type="submit"
+                      disabled={isLoading}
+                      className={`w-full py-2.5 font-extrabold text-sm text-white shadow-md ${
+                        withdrawMode === "MATURITY"
+                          ? "bg-emerald-600 hover:bg-emerald-700"
+                          : "bg-rose-600 hover:bg-rose-700"
+                      }`}
+                    >
+                      {isLoading
+                        ? "Processing Disbursement..."
+                        : withdrawMode === "MATURITY"
+                        ? "Disburse Full Maturity Payout"
+                        : "Execute Premature Withdrawal"}
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 
-      {/* Modal: Premature Closure */}
-      {isPrematureCloseModal && detailedAccount && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex justify-between items-center bg-rose-50/50">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">Premature Deposit Closure</h3>
-                <p className="text-xs text-slate-500">{detailedAccount.accountNumber} ({detailedAccount.customer.fullName})</p>
+      {/* ==================================================== */}
+      {/* SCHEME MANAGEMENT MODAL */}
+      {/* ==================================================== */}
+      {isSchemeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-slate-200">
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-sm z-10">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-indigo-50 text-indigo-700 rounded-lg">
+                  <Layers className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {editingScheme ? `Edit RD Scheme: ${editingScheme.name}` : "Configure RD Scheme"}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {editingScheme
+                      ? "Update interest rates, tenure, or limits for this recurring deposit product."
+                      : "Create a new Recurring Deposit (RD) scheme."}
+                  </p>
+                </div>
               </div>
-              <button onClick={() => setIsPrematureCloseModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
+              <button
+                onClick={() => {
+                  setIsSchemeModalOpen(false);
+                  setEditingScheme(null);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+              >
+                <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handlePrematureClose} className="p-5 space-y-4">
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs space-y-1 text-amber-900">
-                <div className="flex justify-between">
-                  <span>Product Rate:</span>
-                  <span className="font-semibold">{detailedAccount.interestRate}%</span>
+
+            {/* Modal Content */}
+            <div className="p-6 space-y-6">
+              {/* Existing Schemes Quick Switcher */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    Existing RD Schemes ({rdProducts.length})
+                  </label>
+                  {!editingScheme ? (
+                    <span className="text-[11px] text-indigo-600 font-semibold">Creating New Scheme</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openCreateSchemeModal("RD")}
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" />
+                      + Add Another Scheme
+                    </button>
+                  )}
                 </div>
-                <div className="flex justify-between">
-                  <span>Premature Penalty Discount:</span>
-                  <span className="font-semibold text-rose-600">-{detailedAccount.product.prematurePenaltyRate}%</span>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto p-1 border border-slate-200 rounded-xl bg-slate-50/50">
+                  {rdProducts.map((p) => {
+                    const isSelected = editingScheme?.id === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => openEditSchemeModal(p)}
+                        className={`p-2.5 rounded-lg border text-left cursor-pointer transition flex items-center justify-between ${
+                          isSelected
+                            ? "bg-indigo-50 border-indigo-400 text-indigo-950 shadow-sm"
+                            : "bg-white border-slate-200 hover:border-slate-300 text-slate-800"
+                        }`}
+                      >
+                        <div className="min-w-0 pr-2">
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              variant="neutral"
+                              className="text-[9px] px-1.5 py-0 font-bold bg-emerald-100 text-emerald-800"
+                            >
+                              {p.productType}
+                            </Badge>
+                            <span className="text-xs font-bold truncate">{p.name}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {p.interestRate}% p.a. • {p.termMonths} Months
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-semibold text-indigo-600 shrink-0">
+                          {isSelected ? "Editing" : "Edit"}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-                <div className="flex justify-between">
-                  <span>Effective Penal Rate:</span>
-                  <span className="font-bold text-slate-900">
-                    {Math.max(0, Number(detailedAccount.interestRate) - Number(detailedAccount.product.prematurePenaltyRate))}%
-                  </span>
+              </div>
+
+              {/* Scheme Form */}
+              <form onSubmit={handleSaveScheme} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Scheme Type */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Product Type *
+                    </label>
+                    <select
+                      value="RD"
+                      disabled
+                      className="w-full text-xs font-medium px-3 py-2 border border-slate-300 rounded-lg bg-slate-100"
+                    >
+                      <option value="RD">Recurring Deposit (RD)</option>
+                    </select>
+                  </div>
+
+                  {/* Scheme Code */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Scheme Code *
+                    </label>
+                    <input
+                      type="text"
+                      value={schemeForm.code}
+                      disabled={!!editingScheme}
+                      onChange={(e) =>
+                        setSchemeForm({ ...schemeForm, code: e.target.value.toUpperCase() })
+                      }
+                      required
+                      placeholder="e.g. RD-STD-12M"
+                      className="w-full text-xs font-mono font-semibold px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                    />
+                  </div>
                 </div>
-                <p className="text-[11px] text-amber-700 pt-1">
-                  Interest will be prorated at the penalized rate and remaining liability cleared via general ledger.
-                </p>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Closure Date</label>
-                <input
-                  type="date"
-                  value={prematureForm.closureDate}
-                  onChange={(e) => setPrematureForm({ ...prematureForm, closureDate: e.target.value })}
-                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  required
-                />
-              </div>
+                {/* Scheme Name */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Scheme Display Name *
+                  </label>
+                  <input
+                    type="text"
+                    value={schemeForm.name}
+                    onChange={(e) => setSchemeForm({ ...schemeForm, name: e.target.value })}
+                    required
+                    placeholder="e.g. 1 Year Standard Recurring Deposit"
+                    className="w-full text-xs font-medium px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Disbursement Cash Desk</label>
-                <select
-                  value={prematureForm.cashAccountId}
-                  onChange={(e) => setPrematureForm({ ...prematureForm, cashAccountId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
-                >
-                  {cashAccounts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.code}) - Balance: ₹{Number(c.balance).toFixed(2)}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {/* Interest Rate */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Annual Interest Rate (%) *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={schemeForm.interestRate}
+                        onChange={(e) =>
+                          setSchemeForm({ ...schemeForm, interestRate: e.target.value })
+                        }
+                        required
+                        className="w-full text-xs font-bold px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                      <span className="absolute right-3 top-2 text-xs font-bold text-slate-400">%</span>
+                    </div>
+                  </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Reason for Premature Closure</label>
-                <textarea
-                  rows={2}
-                  placeholder="Operational justification for audit compliance..."
-                  value={prematureForm.reason}
-                  onChange={(e) => setPrematureForm({ ...prematureForm, reason: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  required
-                />
-              </div>
+                  {/* Term Months */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Duration (Months) *
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="600"
+                      value={schemeForm.termMonths}
+                      onChange={(e) =>
+                        setSchemeForm({
+                          ...schemeForm,
+                          termMonths: parseInt(e.target.value, 10) || 1,
+                        })
+                      }
+                      required
+                      className="w-full text-xs font-bold px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
 
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsPrematureCloseModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" className="bg-rose-600 hover:bg-rose-700" isLoading={isLoading}>
-                  Confirm Premature Closure
-                </Button>
-              </div>
-            </form>
+                  {/* Premature Penalty */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Premature Penalty (% p.a.)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      value={schemeForm.prematurePenaltyRate}
+                      onChange={(e) =>
+                        setSchemeForm({
+                          ...schemeForm,
+                          prematurePenaltyRate: e.target.value,
+                        })
+                      }
+                      className="w-full text-xs font-medium px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Min Principal */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Minimum Deposit Amount (₹)
+                    </label>
+                    <input
+                      type="number"
+                      step="100"
+                      min="1"
+                      value={schemeForm.minPrincipal}
+                      onChange={(e) =>
+                        setSchemeForm({ ...schemeForm, minPrincipal: e.target.value })
+                      }
+                      required
+                      className="w-full text-xs font-medium px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+
+                  {/* Max Principal */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Maximum Deposit Amount (₹)
+                    </label>
+                    <input
+                      type="number"
+                      step="1000"
+                      min="1"
+                      value={schemeForm.maxPrincipal}
+                      onChange={(e) =>
+                        setSchemeForm({ ...schemeForm, maxPrincipal: e.target.value })
+                      }
+                      required
+                      className="w-full text-xs font-medium px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+
+                {/* Form Buttons */}
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setIsSchemeModalOpen(false);
+                      setEditingScheme(null);
+                    }}
+                    className="text-xs"
+                  >
+                    Cancel
+                  </Button>
+
+                  <Button
+                    type="submit"
+                    disabled={isLoading}
+                    className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                  >
+                    {isLoading
+                      ? "Saving Scheme..."
+                      : editingScheme
+                      ? "Update Scheme"
+                      : "Create RD Scheme"}
+                  </Button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}

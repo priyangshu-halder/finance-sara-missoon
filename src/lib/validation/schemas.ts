@@ -54,5 +54,6 @@ export const createUserSchema = z.object({
   password: passwordSchema,
   roleCodes: z.array(z.string()).min(1, "At least one role must be assigned"),
   branchId: uuidSchema.optional().nullable(),
+  permissionProfileId: uuidSchema.optional().nullable(),
 });
 

@@ -33,16 +33,33 @@ const productSchema = z.object({
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
 });
 
+const updateProductSchema = z.object({
+  name: z.string().min(3).max(100).optional(),
+  interestRate: z.string().refine((v) => Number(v) >= 0, "Interest rate must be non-negative").optional(),
+  interestMethod: z.enum(["SIMPLE", "COMPOUND_ANNUAL", "COMPOUND_QUARTERLY"]).optional(),
+  termMonths: z.number().int().min(1).max(600).optional(),
+  minPrincipal: z.string().refine((v) => Number(v) > 0, "Minimum principal must be positive").optional(),
+  maxPrincipal: z.string().refine((v) => Number(v) > 0, "Maximum principal must be positive").optional(),
+  prematurePenaltyRate: z.string().refine((v) => Number(v) >= 0).optional(),
+  installmentFrequency: z.enum(["MONTHLY", "WEEKLY", "DAILY"]).optional(),
+  status: z.enum(["ACTIVE", "INACTIVE"]).optional(),
+});
+
 const accountSchema = z.object({
   organizationId: z.string().uuid(),
   customerId: z.string().uuid(),
   productId: z.string().uuid(),
   accountNumber: z.string().min(3).max(60),
   principal: z.string().refine((v) => Number(v) > 0, "Principal must be positive"),
-  depositDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  maturityDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  termMonths: z.number().int().min(1).max(240).optional(),
+  interestRate: z.string().refine((v) => Number(v) >= 0).nullable().optional(),
+  projectedMaturityValue: z.string().refine((v) => Number(v) > 0).nullable().optional(),
+  depositDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  maturityDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   payoutInstruction: z.enum(["PAYOUT_TO_SAVINGS", "PAYOUT_TO_BANK", "REINVEST"]).default("PAYOUT_TO_SAVINGS"),
-  cashAccountId: z.string().uuid().optional(),
+  nomineeName: z.string().nullable().optional(),
+  nomineeRelation: z.string().nullable().optional(),
+  cashAccountId: z.string().uuid().nullable().optional(),
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
 });
 
@@ -51,7 +68,7 @@ const payRdInstallmentSchema = z.object({
   accountId: z.string().uuid(),
   installmentNumber: z.number().int().min(1),
   amount: z.string().refine((v) => Number(v) > 0),
-  transactionRef: z.string().min(3).max(60),
+  transactionRef: z.string().min(3).max(60).optional(),
   businessDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   cashAccountId: z.string().uuid().optional(),
 });
@@ -73,6 +90,7 @@ const maturityPayoutSchema = z.object({
   organizationId: z.string().uuid(),
   accountId: z.string().uuid(),
   payoutDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  payoutAmount: z.string().refine((v) => Number(v) > 0).optional(),
   cashAccountId: z.string().uuid().optional(),
   savingsAccountId: z.string().uuid().optional(),
 });
@@ -81,8 +99,10 @@ const prematureCloseSchema = z.object({
   organizationId: z.string().uuid(),
   accountId: z.string().uuid(),
   closureDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  closureAmount: z.string().refine((v) => Number(v) > 0).optional(),
   cashAccountId: z.string().uuid().optional(),
-  reason: z.string().min(5).max(300),
+  savingsAccountId: z.string().uuid().optional(),
+  reason: z.string().min(3).max(300),
 });
 
 /**
@@ -134,13 +154,128 @@ export async function createDepositProduct(
 }
 
 /**
+ * Updates an existing term deposit product configuration.
+ */
+export async function updateDepositProduct(
+  caller: AuthenticatedUser,
+  productId: string,
+  input: z.input<typeof updateProductSchema>
+) {
+  requirePermission(caller, "deposit.product.manage");
+
+  const product = await prisma.depositProduct.findUnique({
+    where: { id: productId },
+  });
+
+  if (!product || product.organizationId !== caller.organizationId) {
+    throw new NotFoundError("DepositProduct", productId);
+  }
+
+  const parsed = updateProductSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid deposit product update payload");
+  }
+
+  const payload = parsed.data;
+
+  const minPrincipal = new Decimal(payload.minPrincipal ?? product.minPrincipal);
+  const maxPrincipal = new Decimal(payload.maxPrincipal ?? product.maxPrincipal);
+  if (minPrincipal.gt(maxPrincipal)) {
+    throw new ValidationError("Minimum principal cannot be greater than maximum principal");
+  }
+
+  const updated = await prisma.depositProduct.update({
+    where: { id: productId },
+    data: {
+      ...(payload.name !== undefined ? { name: payload.name } : {}),
+      ...(payload.interestRate !== undefined ? { interestRate: payload.interestRate } : {}),
+      ...(payload.interestMethod !== undefined ? { interestMethod: payload.interestMethod } : {}),
+      ...(payload.termMonths !== undefined ? { termMonths: payload.termMonths } : {}),
+      ...(payload.minPrincipal !== undefined ? { minPrincipal: payload.minPrincipal } : {}),
+      ...(payload.maxPrincipal !== undefined ? { maxPrincipal: payload.maxPrincipal } : {}),
+      ...(payload.prematurePenaltyRate !== undefined ? { prematurePenaltyRate: payload.prematurePenaltyRate } : {}),
+      ...(payload.installmentFrequency !== undefined ? { installmentFrequency: payload.installmentFrequency } : {}),
+      ...(payload.status !== undefined ? { status: payload.status } : {}),
+    },
+  });
+
+  await recordAuditEvent({
+    organizationId: caller.organizationId,
+    actorId: caller.userId,
+    action: "deposit.product.updated",
+    entityType: "DepositProduct",
+    entityId: productId,
+    metadata: { changes: payload },
+  });
+
+  return updated;
+}
+
+/**
  * Retrieves all deposit products for the organization.
+ * Automatically provisions default baseline FD and RD schemes if none exist.
  */
 export async function getDepositProducts(
   caller: AuthenticatedUser,
   options: { productType?: "FD" | "RD"; status?: string } = {}
 ) {
   requirePermission(caller, "deposit.product.manage");
+
+  // Check if organization has any FD or RD products; if missing, seed standard defaults
+  const [fdCount, rdCount] = await Promise.all([
+    prisma.depositProduct.count({
+      where: { organizationId: caller.organizationId, productType: "FD" },
+    }),
+    prisma.depositProduct.count({
+      where: { organizationId: caller.organizationId, productType: "RD" },
+    }),
+  ]);
+
+  if (fdCount === 0) {
+    try {
+      await prisma.depositProduct.create({
+        data: {
+          organizationId: caller.organizationId,
+          code: "FD-STD-12M",
+          name: "Fixed Deposit",
+          productType: "FD",
+          interestRate: "0.0000",
+          interestMethod: "SIMPLE",
+          termMonths: 12,
+          minPrincipal: "1.0000",
+          maxPrincipal: "999999999.0000",
+          prematurePenaltyRate: "0.0000",
+          installmentFrequency: "MONTHLY",
+          status: "ACTIVE",
+        },
+      });
+    } catch {
+      // Ignore unique constraint race condition
+    }
+  }
+
+  if (rdCount === 0) {
+    try {
+      await prisma.depositProduct.create({
+        data: {
+          organizationId: caller.organizationId,
+          code: "RD-STD-12M",
+          name: "Standard Recurring Deposit (12M - 7.0%)",
+          productType: "RD",
+          interestRate: "7.0000",
+          interestMethod: "SIMPLE",
+          termMonths: 12,
+          minPrincipal: "100.0000",
+          maxPrincipal: "1000000.0000",
+          prematurePenaltyRate: "1.0000",
+          installmentFrequency: "MONTHLY",
+          status: "ACTIVE",
+        },
+      });
+    } catch {
+      // Ignore unique constraint race condition
+    }
+  }
 
   const where: Record<string, unknown> = {
     organizationId: caller.organizationId,
@@ -191,11 +326,21 @@ export async function openTermDepositAccount(
   }
 
   const principal = new Decimal(payload.principal);
-  const minPrincipal = new Decimal(product.minPrincipal);
   const maxPrincipal = new Decimal(product.maxPrincipal);
 
-  if (principal.lt(minPrincipal) || principal.gt(maxPrincipal)) {
-    throw new ValidationError("Principal is outside the configured product limits");
+  if (product.productType === "RD") {
+    if (principal.lte(0)) {
+      throw new ValidationError("Monthly installment amount must be greater than zero");
+    }
+    if (maxPrincipal.gt(0) && principal.gt(maxPrincipal)) {
+      throw new ValidationError(
+        `Monthly installment cannot exceed maximum limit of ₹${Number(maxPrincipal).toLocaleString("en-IN")}`
+      );
+    }
+  } else {
+    if (principal.lte(0)) {
+      throw new ValidationError("Capital amount must be greater than zero");
+    }
   }
 
   const duplicateNumber = await prisma.termDepositAccount.findFirst({
@@ -205,28 +350,34 @@ export async function openTermDepositAccount(
     throw new ValidationError("Term deposit account number already exists");
   }
 
-  // Calculate maturity date: depositDate + product.termMonths
+  const n = payload.termMonths || product.termMonths;
+
+  // Calculate maturity date: depositDate + n months
   let calculatedMaturityDate = payload.maturityDate;
   if (!calculatedMaturityDate) {
     const d = new Date(depositDate);
-    d.setMonth(d.getMonth() + product.termMonths);
+    d.setMonth(d.getMonth() + n);
     calculatedMaturityDate = d.toISOString().slice(0, 10);
   }
 
-  const rate = new Decimal(product.interestRate);
-  const n = product.termMonths;
+  const appliedRate = payload.interestRate ? new Decimal(payload.interestRate) : new Decimal(product.interestRate);
 
-  let projectedMaturityValue = new Decimal(0);
-  if (product.productType === "FD") {
-    // Simple Interest FD: P * (1 + (r * t / 1200))
-    const totalInterest = principal.times(rate).times(n).div(1200);
-    projectedMaturityValue = principal.plus(totalInterest).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
-  } else {
-    // Recurring Deposit: Total Principal = P * n.
-    // Standard Banking RD Simple Interest = P * n(n+1) * r / 2400
-    const totalPrincipal = principal.times(n);
-    const totalInterest = principal.times(n * (n + 1)).times(rate).div(2400);
-    projectedMaturityValue = totalPrincipal.plus(totalInterest).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  let projectedMaturityValue = payload.projectedMaturityValue
+    ? new Decimal(payload.projectedMaturityValue)
+    : new Decimal(0);
+
+  if (!payload.projectedMaturityValue) {
+    if (product.productType === "FD") {
+      // Simple Interest FD: P * (1 + (r * t / 1200))
+      const totalInterest = principal.times(appliedRate).times(n).div(1200);
+      projectedMaturityValue = principal.plus(totalInterest).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    } else {
+      // Recurring Deposit: Total Principal = P * n.
+      // Standard Banking RD Simple Interest = P * n(n+1) * r / 2400
+      const totalPrincipal = principal.times(n);
+      const totalInterest = principal.times(n * (n + 1)).times(appliedRate).div(2400);
+      projectedMaturityValue = totalPrincipal.plus(totalInterest).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    }
   }
 
   return prisma.$transaction(async (tx) => {
@@ -296,11 +447,13 @@ export async function openTermDepositAccount(
         accountNumber: payload.accountNumber,
         principal: principal.toFixed(4),
         currentBalance: principal.toFixed(4), // For both FD & RD, first deposit collected on opening
-        interestRate: product.interestRate,
+        interestRate: appliedRate.toFixed(4),
         depositDate,
         maturityDate: calculatedMaturityDate,
         projectedMaturityValue: projectedMaturityValue.toFixed(4),
         payoutInstruction: payload.payoutInstruction,
+        nomineeName: payload.nomineeName || null,
+        nomineeRelation: payload.nomineeRelation || null,
         cashAccountId: cashAccountIdToRecord,
         journalEntryId,
         status: payload.status,
@@ -429,6 +582,8 @@ export async function payRdInstallment(
       });
     }
 
+    const txRef = payload.transactionRef || `RD-PAY-${Date.now().toString().slice(-8)}`;
+
     const rdLiabilityCoa = await tx.chartOfAccount.findUnique({
       where: { organizationId_code: { organizationId: payload.organizationId, code: "2002" } },
     });
@@ -439,7 +594,7 @@ export async function payRdInstallment(
           accountId: cashAccount.chartOfAccountId,
           debit: amount,
           credit: 0,
-          narration: `RD installment #${payload.installmentNumber} for ${account.accountNumber} (${payload.transactionRef})`,
+          narration: `RD installment #${payload.installmentNumber} for ${account.accountNumber} (${txRef})`,
         },
         {
           accountId: rdLiabilityCoa.id,
@@ -458,7 +613,7 @@ export async function payRdInstallment(
           sourceType: "RD_INSTALLMENT",
           sourceId: account.id,
           description: `RD installment #${payload.installmentNumber} payment (${account.accountNumber})`,
-          idempotencyKey: `RD-INST-${payload.transactionRef}`,
+          idempotencyKey: `RD-INST-${txRef}`,
           lines: journalLines,
         },
         tx
@@ -471,7 +626,7 @@ export async function payRdInstallment(
         status: "PAID",
         amountPaid: amount,
         paidAt: new Date(businessDate),
-        receiptNumber: payload.transactionRef,
+        receiptNumber: txRef,
       },
     });
 
@@ -492,7 +647,7 @@ export async function payRdInstallment(
           installmentNumber: payload.installmentNumber,
           amount: amount.toFixed(4),
           newBalance: newBalance.toFixed(4),
-          transactionRef: payload.transactionRef,
+          transactionRef: txRef,
         },
       },
       tx
@@ -737,12 +892,10 @@ export async function payoutTermDepositMaturity(
     throw new ValidationError("Only active term deposit accounts can be settled for maturity payout");
   }
 
-  // Payout total is the projected maturity value or principal + accrued interest
-  const totalInterestPosted = account.interestPostings.reduce(
-    (sum, p) => sum.plus(new Decimal(p.interestAmount)),
-    new Decimal(0)
-  );
-  const payoutAmount = new Decimal(account.projectedMaturityValue);
+  // Payout total is the projected maturity value (or custom maker payout)
+  const payoutAmount = payload.payoutAmount
+    ? new Decimal(payload.payoutAmount)
+    : new Decimal(account.projectedMaturityValue);
 
   return prisma.$transaction(async (tx) => {
     let closureJournalEntryId: string | null = null;
@@ -947,7 +1100,9 @@ export async function prematureCloseTermDeposit(
     .div(1200)
     .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
 
-  const totalPayout = principal.plus(proratedInterest);
+  const totalPayout = payload.closureAmount
+    ? new Decimal(payload.closureAmount)
+    : principal.plus(proratedInterest);
 
   return prisma.$transaction(async (tx) => {
     let closureJournalEntryId: string | null = null;
@@ -1110,6 +1265,7 @@ export async function getTermDepositAccounts(
       include: {
         customer: true,
         product: true,
+        rdInstallments: { orderBy: { installmentNumber: "asc" } },
         _count: { select: { rdInstallments: true, interestPostings: true } },
       },
       orderBy: { createdAt: "desc" },

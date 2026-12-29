@@ -42,6 +42,33 @@ const MODULE_LABELS: Record<string, string> = {
   organizations: "Organization & Branches (Administrative)",
 };
 
+/**
+ * Required NEUTRAL (view) permissions needed so Makers and Checkers
+ * can actually open pages, view borrowers/KYC, and assign or review records.
+ */
+const MODULE_REQUIRED_VIEW_PERMISSIONS: Record<string, string[]> = {
+  customers: ["customer.list.view", "customer.detail.view", "customer.kyc.view"],
+  loans: [
+    "loan.scheme.read",
+    "loan.application.view",
+    "loan.account.read",
+    "customer.list.view",
+    "customer.detail.view",
+    "customer.kyc.view",
+  ],
+  collections: [
+    "collection.record.view",
+    "loan.account.read",
+    "customer.list.view",
+    "group.view",
+  ],
+  savings: ["savings.account.view", "customer.list.view", "customer.detail.view"],
+  expenses: ["expense.view"],
+  groups: ["group.view", "customer.list.view"],
+  reports: ["report.read"],
+  accounting: ["accounting.ledger.read"],
+};
+
 export function PermissionsClient({ initialSummary, preselectedUserId }: Props) {
   const router = useRouter();
 
@@ -74,7 +101,8 @@ export function PermissionsClient({ initialSummary, preselectedUserId }: Props) 
 
   // UI state
   const [search, setSearch] = useState("");
-  const [roleFilter, setRoleFilter] = useState<"ALL" | "MAKER" | "CHECKER">("ALL");
+  const [roleFilter, setRoleFilter] = useState<"ALL" | "MAKER" | "CHECKER" | "NEUTRAL">("ALL");
+  const [autoIncludeViewPerms, setAutoIncludeViewPerms] = useState(true);
   const [collapsedModules, setCollapsedModules] = useState<Record<string, boolean>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
@@ -128,10 +156,26 @@ export function PermissionsClient({ initialSummary, preselectedUserId }: Props) 
 
   // Toggle single permission
   const handleTogglePermission = (code: string) => {
-    setCheckedPermissions((prev) => ({
-      ...prev,
-      [code]: !prev[code],
-    }));
+    setCheckedPermissions((prev) => {
+      const nextChecked = !prev[code];
+      const updated = {
+        ...prev,
+        [code]: nextChecked,
+      };
+
+      // When granting a MAKER/CHECKER permission, optionally auto-include its module's required NEUTRAL view permissions
+      if (nextChecked && autoIncludeViewPerms) {
+        const def = allPermissions.find((p) => p.code === code);
+        if (def && (def.makerCheckerRole === "MAKER" || def.makerCheckerRole === "CHECKER")) {
+          const requiredViews = MODULE_REQUIRED_VIEW_PERMISSIONS[def.module] || [];
+          for (const viewCode of requiredViews) {
+            updated[viewCode] = true;
+          }
+        }
+      }
+
+      return updated;
+    });
   };
 
   // Toggle all permissions within a module
@@ -142,7 +186,44 @@ export function PermissionsClient({ initialSummary, preselectedUserId }: Props) 
       for (const p of modulePerms) {
         updated[p.code] = selectAll;
       }
+      if (selectAll && autoIncludeViewPerms) {
+        const requiredViews = MODULE_REQUIRED_VIEW_PERMISSIONS[moduleKey] || [];
+        for (const viewCode of requiredViews) {
+          updated[viewCode] = true;
+        }
+      }
       return updated;
+    });
+  };
+
+  // Identify missing required view/neutral permissions for currently enabled Maker/Checker actions
+  const missingViewPermissions = useMemo(() => {
+    const required = new Set<string>();
+    for (const perm of allPermissions) {
+      if (
+        checkedPermissions[perm.code] &&
+        !perm.isAdministrative &&
+        (perm.makerCheckerRole === "MAKER" || perm.makerCheckerRole === "CHECKER")
+      ) {
+        for (const viewCode of MODULE_REQUIRED_VIEW_PERMISSIONS[perm.module] || []) {
+          required.add(viewCode);
+        }
+      }
+    }
+    return Array.from(required).filter((code) => !checkedPermissions[code]);
+  }, [allPermissions, checkedPermissions]);
+
+  const handleIncludeMissingViews = () => {
+    setCheckedPermissions((prev) => {
+      const updated = { ...prev };
+      for (const code of missingViewPermissions) {
+        updated[code] = true;
+      }
+      return updated;
+    });
+    setFeedback({
+      type: "success",
+      message: `Added ${missingViewPermissions.length} required View (Neutral) permission(s). Click Save Permission Changes to apply.`,
     });
   };
 
@@ -173,9 +254,10 @@ export function PermissionsClient({ initialSummary, preselectedUserId }: Props) 
         continue;
       }
 
-      // Filter by Maker / Checker
+      // Filter by Maker / Checker / Neutral
       if (roleFilter === "MAKER" && perm.makerCheckerRole !== "MAKER") continue;
       if (roleFilter === "CHECKER" && perm.makerCheckerRole !== "CHECKER") continue;
+      if (roleFilter === "NEUTRAL" && perm.makerCheckerRole !== "NEUTRAL") continue;
 
       if (!map[perm.module]) {
         map[perm.module] = [];
@@ -429,7 +511,42 @@ export function PermissionsClient({ initialSummary, preselectedUserId }: Props) 
           >
             Checkers
           </button>
+          <button
+            onClick={() => setRoleFilter("NEUTRAL")}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              roleFilter === "NEUTRAL" ? "bg-blue-600 text-white shadow-xs" : "text-blue-700 hover:text-blue-900"
+            }`}
+          >
+            View / Neutral
+          </button>
         </div>
+      </div>
+
+      {/* Auto-Include View (Neutral) Permissions Helper */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-blue-50/70 border border-blue-200 rounded-xl px-4 py-2.5 text-xs">
+        <label className="flex items-center gap-2 text-blue-900 font-medium cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={autoIncludeViewPerms}
+            onChange={(e) => setAutoIncludeViewPerms(e.target.checked)}
+            className="rounded text-blue-600 focus:ring-blue-500 h-4 w-4"
+          />
+          <span>
+            Auto-include required <strong>View (Neutral)</strong> permissions when assigning Maker or Checker actions so staff can open, assign, and review records.
+          </span>
+        </label>
+        {missingViewPermissions.length > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleIncludeMissingViews}
+            className="shrink-0 text-xs border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 mr-1 text-amber-600" />
+            Add {missingViewPermissions.length} Missing View Perm{missingViewPermissions.length > 1 ? "s" : ""}
+          </Button>
+        )}
       </div>
 
       {/* Module-wise Permission Categories */}

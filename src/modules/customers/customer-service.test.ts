@@ -491,15 +491,26 @@ describe("Customer and group management", () => {
       })
     ).rejects.toThrow(ValidationError);
 
-    // 2. Negative annual income
+    // 2. Any numeric annual income is accepted (no upper/lower limit); non-numeric is rejected
+    const negativeIncomeCust = await createCustomer(adminUser, {
+      organizationId: adminUser.organizationId,
+      groupId: sharedGroup.id,
+      customerCode: `CUST-V4-${suffix}`,
+      fullName: "Test Customer Negative Income",
+      phone: getUniquePhone(),
+      annualIncome: -500,
+      status: "ACTIVE",
+    });
+    expect(Number(negativeIncomeCust.annualIncome)).toBe(-500);
+
     await expect(
       createCustomer(adminUser, {
         organizationId: adminUser.organizationId,
         groupId: sharedGroup.id,
-        customerCode: `CUST-V4-${suffix}`,
-        fullName: "Test Customer",
+        customerCode: `CUST-V4B-${suffix}`,
+        fullName: "Test Customer Invalid Income",
         phone: getUniquePhone(),
-        annualIncome: -500,
+        annualIncome: "not-a-number",
         status: "ACTIVE",
       })
     ).rejects.toThrow(ValidationError);
@@ -671,5 +682,56 @@ describe("Customer and group management", () => {
 
     const lookup = await prisma.group.findUnique({ where: { id: group.id } });
     expect(lookup).toBeNull();
+  });
+
+  it("filters customers by groupId and combines with search", async () => {
+    const groupA = await createGroup(adminUser, {
+      organizationId: adminUser.organizationId,
+      code: `GRP-FA-${suffix}`,
+      name: `Group Filter Test A ${suffix}`,
+      status: "ACTIVE",
+    });
+    const groupB = await createGroup(adminUser, {
+      organizationId: adminUser.organizationId,
+      code: `GRP-FB-${suffix}`,
+      name: `Group Filter Test B ${suffix}`,
+      status: "ACTIVE",
+    });
+
+    const custA = await createCustomer(adminUser, {
+      organizationId: adminUser.organizationId,
+      groupId: groupA.id,
+      customerCode: `CUST-FA-${suffix}`,
+      fullName: `Alice FilterA ${suffix}`,
+      phone: getUniquePhone(),
+      status: "ACTIVE",
+    });
+
+    const custB = await createCustomer(adminUser, {
+      organizationId: adminUser.organizationId,
+      groupId: groupB.id,
+      customerCode: `CUST-FB-${suffix}`,
+      fullName: `Bob FilterB ${suffix}`,
+      phone: getUniquePhone(),
+      status: "ACTIVE",
+    });
+
+    // Filter by groupA
+    const resA = await getCustomers(adminUser, { groupId: groupA.id });
+    expect(resA.items.some((c) => c.id === custA.id)).toBe(true);
+    expect(resA.items.some((c) => c.id === custB.id)).toBe(false);
+
+    // Filter by groupB
+    const resB = await getCustomers(adminUser, { groupId: groupB.id });
+    expect(resB.items.some((c) => c.id === custB.id)).toBe(true);
+    expect(resB.items.some((c) => c.id === custA.id)).toBe(false);
+
+    // Filter by groupA + search
+    const resASearch = await getCustomers(adminUser, { groupId: groupA.id, search: "Alice" });
+    expect(resASearch.items.some((c) => c.id === custA.id)).toBe(true);
+
+    const resASearchNoMatch = await getCustomers(adminUser, { groupId: groupA.id, search: "Bob" });
+    expect(resASearchNoMatch.items.some((c) => c.id === custA.id)).toBe(false);
+    expect(resASearchNoMatch.items.some((c) => c.id === custB.id)).toBe(false);
   });
 });

@@ -179,6 +179,7 @@ export function ExpensesClient({
     cashAccountId: cashAccounts[0]?.id || "",
     paymentReference: `PAY-${Date.now().toString().slice(-6)}`,
     amount: "",
+    businessDate: new Date().toISOString().slice(0, 10),
   });
 
   // Attachment upload state for recording expense
@@ -426,6 +427,7 @@ export function ExpensesClient({
           cashAccountId: payForm.cashAccountId,
           paymentReference: payForm.paymentReference,
           amount: payForm.amount,
+          businessDate: payForm.businessDate,
         }),
       });
       const data = await res.json();
@@ -891,6 +893,7 @@ export function ExpensesClient({
                                     cashAccountId: cashAccounts[0]?.id || "",
                                     paymentReference: `PAY-${expense.voucherNumber}`,
                                     amount: expense.amount,
+                                    businessDate: expense.expenseDate || new Date().toISOString().slice(0, 10),
                                   });
                                   setIsPayModal(true);
                                 }}
@@ -1367,6 +1370,20 @@ export function ExpensesClient({
                 </select>
                 <p className="text-[11px] text-slate-400 mt-1">
                   Atomically debits Expense GL and credits selected Cash/Bank desk.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Payment / Posting Date (Business Date)</label>
+                <input
+                  type="date"
+                  value={payForm.businessDate}
+                  onChange={(e) => setPayForm({ ...payForm, businessDate: e.target.value })}
+                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  required
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Defaults to the expense date. Adjust to post on a specific historical business date.
                 </p>
               </div>
 

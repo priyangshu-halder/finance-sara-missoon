@@ -5,7 +5,11 @@ import {
   NotFoundError,
   ValidationError,
 } from "@/lib/errors/app-error";
-import { requireOrganizationScope, requirePermission } from "@/lib/permissions/auth-guard";
+import {
+  requireAnyPermission,
+  requireOrganizationScope,
+  requirePermission,
+} from "@/lib/permissions/auth-guard";
 import { AuthenticatedUser } from "@/lib/permissions/types";
 import { calculateRepaymentSchedule } from "./loan-schedule-engine";
 import { recordAuditEvent } from "@/modules/audit/audit-service";
@@ -58,7 +62,7 @@ const previewSchema = z.object({
 
 export async function createLoanScheme(caller: AuthenticatedUser, input: Record<string, unknown>) {
   requireOrganizationScope(caller, String(input.organizationId));
-  requirePermission(caller, "loan.scheme.manage");
+  requireAnyPermission(caller, "loan.scheme.manage", "loan.scheme.create");
 
   // Normalize aliases: principalAmount / minPrincipal -> loanAmount, termMonths -> repaymentPeriod
   const loanAmt = input.loanAmount ?? input.principalAmount ?? input.principal ?? input.minPrincipal;
@@ -357,7 +361,7 @@ export async function getLoanSchemeById(caller: AuthenticatedUser, schemeId: str
 
 export async function updateLoanScheme(caller: AuthenticatedUser, input: Record<string, unknown>) {
   requireOrganizationScope(caller, String(input.organizationId));
-  requirePermission(caller, "loan.scheme.manage");
+  requireAnyPermission(caller, "loan.scheme.manage", "loan.scheme.edit");
 
   const loanAmt = input.loanAmount ?? input.principalAmount ?? input.principal ?? input.minPrincipal;
   const totalRepay = input.totalRepaymentAmount ?? input.maxPrincipal;

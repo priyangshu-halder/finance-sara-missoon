@@ -45,7 +45,7 @@ const customerSchema = z.object({
   phone: z.string().min(8).max(30).regex(/^[+0-9()\s-]+$/),
   email: z.string().email().max(100).optional().or(z.literal("")),
   branchId: z.string().uuid().nullable().optional(),
-  groupId: z.string().uuid({ message: "Center / Group is required. Every customer must belong to a group." }),
+  groupId: z.string().uuid({ message: "Center / Group is required. No customer can be registered individually, every customer must be assigned under a group." }),
   status: z.enum(["ACTIVE", "INACTIVE", "SUSPENDED"]).default("ACTIVE"),
   guardianName: z.string().max(120).optional().nullable().or(z.literal("")),
   dateOfBirth: z.union([z.string(), z.date()]).optional().nullable(),
@@ -86,17 +86,17 @@ const customerSchema = z.object({
   communityId: z.string().uuid().optional().nullable().or(z.literal("")),
   educationId: z.string().uuid().optional().nullable().or(z.literal("")),
   annualIncome: z
-    .union([z.number().min(0), z.string()])
+    .union([z.number().finite(), z.string()])
     .optional()
     .nullable()
     .or(z.literal(""))
     .refine(
       (val) => {
         if (val === "" || val === null || val === undefined) return true;
-        const num = typeof val === "number" ? val : parseFloat(val);
-        return !isNaN(num) && num >= 0;
+        const num = typeof val === "number" ? val : Number(val);
+        return Number.isFinite(num);
       },
-      { message: "Annual income must be a valid non-negative number" }
+      { message: "Annual income must be a valid number" }
     ),
 
   applicationFormFile: z
@@ -502,6 +502,7 @@ export async function getCustomers(
   filter?: {
     search?: string;
     branchId?: string;
+    groupId?: string;
     status?: string;
     kycStatus?: "VERIFIED" | "PENDING" | string;
     page?: number;
@@ -543,17 +544,34 @@ export async function getCustomers(
     }
   }
 
+  const andConditions: Prisma.CustomerWhereInput[] = [];
+
+  if (filter?.groupId && filter.groupId !== "ALL") {
+    andConditions.push({
+      OR: [
+        { groupId: filter.groupId },
+        { customerGroups: { some: { groupId: filter.groupId } } },
+      ],
+    });
+  }
+
   if (filter?.search && filter.search.trim()) {
     const term = filter.search.trim();
-    where.OR = [
-      { fullName: { contains: term } },
-      { customerCode: { contains: term } },
-      { phone: { contains: term } },
-      { aadhaarNumber: { contains: term } },
-      { occupation: { contains: term } },
-      { primaryOccupation: { contains: term } },
-      { guardianName: { contains: term } },
-    ];
+    andConditions.push({
+      OR: [
+        { fullName: { contains: term } },
+        { customerCode: { contains: term } },
+        { phone: { contains: term } },
+        { aadhaarNumber: { contains: term } },
+        { occupation: { contains: term } },
+        { primaryOccupation: { contains: term } },
+        { guardianName: { contains: term } },
+      ],
+    });
+  }
+
+  if (andConditions.length > 0) {
+    where.AND = andConditions;
   }
 
   const [totalItems, items] = await Promise.all([
@@ -657,10 +675,27 @@ export async function getCustomerById(caller: AuthenticatedUser, customerId: str
       group: true,
       community: true,
       education: true,
-      documents: true,
+      documents: { orderBy: { createdAt: "desc" } },
       customerGroups: { include: { group: true } },
       loanAccounts: true,
-      savingsAccounts: true,
+      loanApplications: {
+        select: {
+          id: true,
+          status: true,
+          purpose: true,
+          requestedPrincipal: true,
+          createdAt: true,
+          scheme: { select: { name: true, code: true } },
+          documents: { orderBy: { createdAt: "desc" } },
+        },
+        orderBy: { createdAt: "desc" },
+      },
+      savingsAccounts: {
+        include: {
+          documents: { orderBy: { createdAt: "desc" } },
+        },
+        orderBy: { createdAt: "desc" },
+      },
     },
   });
 

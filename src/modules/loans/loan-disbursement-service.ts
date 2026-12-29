@@ -10,10 +10,10 @@ import { calculateRepaymentSchedule } from "./loan-schedule-engine";
 const disbursementSchema = z.object({
   organizationId: z.string().uuid(),
   applicationId: z.string().uuid(),
-  cashAccountId: z.string().uuid(),
+  cashAccountId: z.string().uuid().optional(),
   disbursementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   amount: z.string().refine((v) => Number(v) > 0, "Disbursement amount must be positive"),
-  sourceReference: z.string().min(3).max(100),
+  sourceReference: z.string().min(3).max(100).optional(),
 });
 
 export async function createLoanDisbursement(
@@ -24,8 +24,7 @@ export async function createLoanDisbursement(
   requireAnyPermission(
     caller,
     "loan.disbursement.post",
-    "loan.disbursement.approve",
-    "loan.disbursement.create"
+    "loan.disbursement.approve"
   );
 
   const parsed = disbursementSchema.safeParse(input);
@@ -65,13 +64,36 @@ export async function createLoanDisbursement(
     throw new ValidationError("Disbursement amount must match the approved application principal");
   }
 
-  const cashAccount = await prisma.cashAccount.findUnique({
-    where: { id: payload.cashAccountId },
-  });
+  let cashAccount = payload.cashAccountId
+    ? await prisma.cashAccount.findUnique({
+        where: { id: payload.cashAccountId },
+      })
+    : await prisma.cashAccount.findFirst({
+        where: {
+          organizationId: payload.organizationId,
+          isActive: true,
+          accountType: "CASH",
+        },
+        orderBy: { createdAt: "asc" },
+      });
+
+  if (!cashAccount && !payload.cashAccountId) {
+    cashAccount = await prisma.cashAccount.findFirst({
+      where: {
+        organizationId: payload.organizationId,
+        isActive: true,
+      },
+      orderBy: { createdAt: "asc" },
+    });
+  }
 
   if (!cashAccount || cashAccount.organizationId !== payload.organizationId) {
-    throw new NotFoundError("CashAccount", payload.cashAccountId);
+    throw new NotFoundError("CashAccount", payload.cashAccountId ?? "default active cash account");
   }
+
+  const effectiveSourceReference =
+    payload.sourceReference?.trim() ||
+    `DISB-${application.id.slice(0, 8).toUpperCase()}-${payload.disbursementDate.replace(/-/g, "")}`;
 
   const existingDisbursement = await prisma.loanDisbursement.findFirst({
     where: {
@@ -168,7 +190,7 @@ export async function createLoanDisbursement(
         loanAccountId: account.id,
         amount: payload.amount,
         disbursementDate: new Date(`${payload.disbursementDate}T00:00:00.000Z`),
-        sourceReference: payload.sourceReference,
+        sourceReference: effectiveSourceReference,
         status: "POSTED",
         createdById: caller.userId,
       },

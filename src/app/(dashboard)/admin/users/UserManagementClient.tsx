@@ -34,6 +34,15 @@ export interface RoleOption {
   code: string;
   name: string;
   description: string | null;
+  _count?: { rolePermissions: number };
+}
+
+export interface ProfileOption {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  _count?: { profilePermissions: number };
 }
 
 export interface BranchOption {
@@ -57,11 +66,18 @@ interface Props {
   users: UserRow[];
   roles: RoleOption[];
   branches?: BranchOption[];
+  profiles?: ProfileOption[];
   organizationCode: string;
   currentUserId?: string;
 }
 
-export function UserManagementClient({ users: initialUsers, roles, organizationCode, currentUserId }: Props) {
+export function UserManagementClient({
+  users: initialUsers,
+  roles,
+  profiles = [],
+  organizationCode,
+  currentUserId,
+}: Props) {
   const router = useRouter();
   const [usersList, setUsersList] = useState<UserRow[]>(initialUsers);
   const [search, setSearch] = useState("");
@@ -77,6 +93,7 @@ export function UserManagementClient({ users: initialUsers, roles, organizationC
     email: "",
     password: "",
     selectedRoleCodes: [] as string[],
+    permissionProfileId: "",
   });
 
   // Edit Staff Modal State
@@ -154,6 +171,7 @@ export function UserManagementClient({ users: initialUsers, roles, organizationC
           email: addForm.email,
           password: addForm.password,
           roleCodes: addForm.selectedRoleCodes,
+          permissionProfileId: addForm.permissionProfileId || null,
         }),
       });
 
@@ -162,6 +180,26 @@ export function UserManagementClient({ users: initialUsers, roles, organizationC
         throw new Error(data.error?.message || "Failed to create staff member");
       }
 
+      const newUserRow: UserRow = {
+        id: data.user.id,
+        username: data.user.username,
+        email: data.user.email,
+        fullName: data.user.fullName,
+        status: data.user.status,
+        createdAt: new Date().toISOString(),
+        userRoles: addForm.selectedRoleCodes.map((code) => {
+          const roleObj = roles.find((r) => r.code === code);
+          return {
+            role: {
+              id: roleObj?.id || "",
+              code,
+              name: roleObj?.name || code,
+            },
+          };
+        }),
+      };
+      setUsersList((prev) => [newUserRow, ...prev]);
+
       setSuccessMsg(`Staff member ${data.user.fullName} (@${data.user.username}) created successfully.`);
       setAddForm({
         fullName: "",
@@ -169,6 +207,7 @@ export function UserManagementClient({ users: initialUsers, roles, organizationC
         email: "",
         password: "",
         selectedRoleCodes: [],
+        permissionProfileId: "",
       });
       setIsAddModalOpen(false);
       router.refresh();
@@ -538,19 +577,29 @@ export function UserManagementClient({ users: initialUsers, roles, organizationC
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-2">
-                  Assigned Roles <span className="text-rose-500">*</span>
-                </label>
-                <div className="space-y-2 border border-slate-200 rounded-lg p-3 max-h-48 overflow-y-auto">
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Assigned Roles <span className="text-rose-500">*</span>
+                  </label>
+                  <span className="text-[10px] text-slate-500">
+                    {addForm.selectedRoleCodes.length} selected · Includes required View permissions
+                  </span>
+                </div>
+                <div className="space-y-1.5 border border-slate-200 rounded-lg p-3 max-h-56 overflow-y-auto">
                   {roles.length === 0 ? (
                     <p className="text-xs text-slate-500">No roles configured for this organization.</p>
                   ) : (
                     roles.map((r) => {
                       const checked = addForm.selectedRoleCodes.includes(r.code);
+                      const permCount = r._count?.rolePermissions;
                       return (
                         <label
                           key={r.id}
-                          className="flex items-start gap-2.5 p-1.5 rounded hover:bg-slate-50 cursor-pointer"
+                          className={`flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer transition-colors ${
+                            checked
+                              ? "bg-blue-50/60 border-blue-200"
+                              : "border-transparent hover:bg-slate-50"
+                          }`}
                         >
                           <input
                             type="checkbox"
@@ -558,13 +607,20 @@ export function UserManagementClient({ users: initialUsers, roles, organizationC
                             onChange={() => handleAddRoleToggle(r.code)}
                             className="mt-0.5 rounded text-blue-600 focus:ring-blue-500"
                           />
-                          <div>
-                            <div className="text-xs font-semibold text-slate-800">
-                              {r.name}{" "}
-                              <span className="font-mono text-[10px] text-slate-400">({r.code})</span>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-xs font-semibold text-slate-800">
+                                {r.name}{" "}
+                                <span className="font-mono text-[10px] text-slate-400">({r.code})</span>
+                              </div>
+                              {typeof permCount === "number" && (
+                                <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                                  {permCount} perms
+                                </span>
+                              )}
                             </div>
                             {r.description && (
-                              <div className="text-[11px] text-slate-500">{r.description}</div>
+                              <div className="text-[11px] text-slate-500 leading-snug mt-0.5">{r.description}</div>
                             )}
                           </div>
                         </label>
@@ -573,6 +629,29 @@ export function UserManagementClient({ users: initialUsers, roles, organizationC
                   )}
                 </div>
               </div>
+
+              {profiles.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Optional Permission Profile Template
+                  </label>
+                  <select
+                    value={addForm.permissionProfileId}
+                    onChange={(e) => setAddForm({ ...addForm, permissionProfileId: e.target.value })}
+                    className="w-full text-xs border border-slate-300 rounded-lg p-2 focus:ring-1 focus:ring-blue-500 bg-white text-slate-800"
+                  >
+                    <option value="">-- Use Selected Role Permissions Only --</option>
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p._count?.profilePermissions ?? 0} actions)
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    You can further fine-tune individual permissions in Staff Permissions after creating the user.
+                  </p>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-3 pt-4 border-t">
                 <Button

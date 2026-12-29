@@ -22,7 +22,6 @@ import {
   Users,
   IndianRupee,
   GraduationCap,
-  FileCheck2,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -42,23 +41,6 @@ interface CatalogOption {
   name: string;
 }
 
-const ALLOWED_APP_FORM_EXTS = [".jpg", ".jpeg", ".png", ".webp", ".pdf", ".doc", ".docx"];
-const ALLOWED_APP_FORM_MIMES = [
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-];
-const MAX_APP_FORM_BYTES = 10 * 1024 * 1024; // 10MB
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 export default function NewCustomerPage() {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
@@ -70,11 +52,6 @@ export default function NewCustomerPage() {
   const [communities, setCommunities] = useState<CatalogOption[]>([]);
   const [educations, setEducations] = useState<CatalogOption[]>([]);
   const [fetchingCatalogs, setFetchingCatalogs] = useState(true);
-
-  // Application Form File State (Single Document)
-  const [applicationFormFile, setApplicationFormFile] = useState<File | null>(null);
-  const [applicationFormError, setApplicationFormError] = useState<string | null>(null);
-  const appFormInputRef = useRef<HTMLInputElement>(null);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -158,42 +135,6 @@ export default function NewCustomerPage() {
     loadCatalogs();
   }, []);
 
-  // Handle Application Form file selection
-  const handleApplicationFormChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setApplicationFormError(null);
-
-    const ext = "." + file.name.split(".").pop()?.toLowerCase();
-    const isAllowedExt = ALLOWED_APP_FORM_EXTS.includes(ext);
-    const isAllowedMime = file.type ? ALLOWED_APP_FORM_MIMES.includes(file.type.toLowerCase()) : isAllowedExt;
-
-    if (!isAllowedExt || !isAllowedMime) {
-      setApplicationFormError(
-        `Unsupported format "${file.name}". Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, or DOCX.`
-      );
-      if (appFormInputRef.current) appFormInputRef.current.value = "";
-      return;
-    }
-
-    if (file.size > MAX_APP_FORM_BYTES) {
-      setApplicationFormError(
-        `File "${file.name}" (${formatBytes(file.size)}) exceeds the maximum allowed limit of 10MB.`
-      );
-      if (appFormInputRef.current) appFormInputRef.current.value = "";
-      return;
-    }
-
-    setApplicationFormFile(file);
-  };
-
-  const removeApplicationForm = () => {
-    setApplicationFormFile(null);
-    setApplicationFormError(null);
-    if (appFormInputRef.current) appFormInputRef.current.value = "";
-  };
-
   // Process image / KYC document to Base64
   const handleKycFileChange = (
     field: "passportPhoto" | "aadhaarFrontDoc" | "aadhaarBackDoc" | "panPhoto"
@@ -271,9 +212,9 @@ export default function NewCustomerPage() {
     setLoading(true);
     setError(null);
 
-    // Group validation: MANDATORY
+    // Group validation: MANDATORY - No customer can be registered individually
     if (!formData.groupId || !formData.groupId.trim()) {
-      setError("Center / Group is required. Every customer must belong to a group.");
+      setError("Center / Group is required. No customer can be registered individually, every customer must be assigned under a group.");
       setLoading(false);
       return;
     }
@@ -326,9 +267,9 @@ export default function NewCustomerPage() {
     }
 
     if (formData.annualIncome !== "" && formData.annualIncome !== undefined) {
-      const inc = parseFloat(formData.annualIncome);
-      if (isNaN(inc) || inc < 0) {
-        setError("Annual Income must be a valid non-negative amount.");
+      const inc = Number(formData.annualIncome);
+      if (!Number.isFinite(inc)) {
+        setError("Annual Income must be a valid number.");
         setLoading(false);
         return;
       }
@@ -362,11 +303,6 @@ export default function NewCustomerPage() {
       if (formData.communityId) bodyFormData.append("communityId", formData.communityId);
       if (formData.educationId) bodyFormData.append("educationId", formData.educationId);
       if (formData.annualIncome !== "") bodyFormData.append("annualIncome", formData.annualIncome);
-
-      // Append Application Form Document if selected
-      if (applicationFormFile) {
-        bodyFormData.append("applicationForm", applicationFormFile);
-      }
 
       const res = await fetch("/api/customers", {
         method: "POST",
@@ -402,7 +338,7 @@ export default function NewCustomerPage() {
             Register New Customer (KYC Intake)
           </h1>
           <p className="text-xs text-slate-500">
-            Mandatory group association, borrower identification, and application document upload.
+            Mandatory group association and borrower identification.
           </p>
         </div>
       </div>
@@ -576,6 +512,26 @@ export default function NewCustomerPage() {
           </CardHeader>
           <CardContent className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Alert if no groups exist */}
+              {!fetchingGroups && groups.length === 0 && (
+                <div className="sm:col-span-2 p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="h-5 w-5 text-amber-600 shrink-0" />
+                    <div>
+                      <p className="font-bold">No Solidarity Groups / Centers Available</p>
+                      <p className="text-[11px] text-amber-700 mt-0.5">
+                        No customer can be registered individually; every customer must be assigned under a group. Please create and activate a group first.
+                      </p>
+                    </div>
+                  </div>
+                  <Link href="/groups/new">
+                    <Button type="button" size="sm" className="bg-amber-700 hover:bg-amber-800 text-white font-bold text-xs shrink-0">
+                      + Create Group First
+                    </Button>
+                  </Link>
+                </div>
+              )}
+
               {/* Mandatory Center / Group Field */}
               <div className="sm:col-span-2">
                 <Select
@@ -583,8 +539,8 @@ export default function NewCustomerPage() {
                   required
                   value={formData.groupId}
                   onChange={(e) => setFormData({ ...formData, groupId: e.target.value })}
-                  disabled={fetchingGroups}
-                  helperText="Every customer must belong to a verified center/group. Individual customers without a group are prohibited."
+                  disabled={fetchingGroups || groups.length === 0}
+                  helperText="No customer can be registered individually; every customer must be assigned under an active center/group."
                   error={!formData.groupId && error ? "Center / Group selection is mandatory." : undefined}
                 >
                   <option value="">-- Select a Center / Group * --</option>
@@ -878,92 +834,7 @@ export default function NewCustomerPage() {
           </CardContent>
         </Card>
 
-        {/* Section 3: APPLICATION FORM DOCUMENT UPLOAD (Requirement 1) */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <FileCheck2 className="h-4 w-4 text-blue-600" />
-              Application Form Document
-            </CardTitle>
-            <CardDescription>
-              Upload physical or signed borrower loan/customer application form.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-800 block">
-                  Application Form (Optional)
-                </label>
-                <p className="text-xs text-slate-500">
-                  Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 10MB per document.
-                </p>
-                {applicationFormError && (
-                  <p className="text-xs text-red-600 font-medium flex items-center gap-1 mt-1">
-                    <AlertCircle className="h-3.5 w-3.5" />
-                    {applicationFormError}
-                  </p>
-                )}
-              </div>
-
-              <div className="w-full md:w-auto">
-                <input
-                  type="file"
-                  ref={appFormInputRef}
-                  accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  onChange={handleApplicationFormChange}
-                  className="hidden"
-                  id="application-form-file-input"
-                />
-
-                {applicationFormFile ? (
-                  <div className="flex items-center gap-3 bg-white p-2.5 rounded-lg border border-blue-200 shadow-sm">
-                    <FileText className="h-6 w-6 text-blue-600 shrink-0" />
-                    <div className="text-left min-w-0 pr-2">
-                      <p className="text-xs font-semibold text-slate-800 truncate max-w-xs" title={applicationFormFile.name}>
-                        {applicationFormFile.name}
-                      </p>
-                      <p className="text-[11px] text-slate-500">{formatBytes(applicationFormFile.size)}</p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="text-xs h-7"
-                        onClick={() => appFormInputRef.current?.click()}
-                      >
-                        Replace
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="text-xs h-7 text-red-600 border-red-200 hover:bg-red-50"
-                        onClick={removeApplicationForm}
-                      >
-                        Remove
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="text-xs h-9 bg-white hover:bg-slate-50"
-                    onClick={() => appFormInputRef.current?.click()}
-                  >
-                    <UploadCloud className="h-4 w-4 mr-1.5 text-blue-600" />
-                    Select Application Form
-                  </Button>
-                )}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Section 4: NOMINEE & GUARANTOR DETAILS */}
+        {/* Section 3: NOMINEE & GUARANTOR DETAILS */}
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
@@ -997,7 +868,7 @@ export default function NewCustomerPage() {
           </CardContent>
         </Card>
 
-        {/* Section 5: PERSONAL AND FAMILY DETAILS */}
+        {/* Section 4: PERSONAL AND FAMILY DETAILS */}
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
@@ -1038,7 +909,7 @@ export default function NewCustomerPage() {
           </CardContent>
         </Card>
 
-        {/* Section 6: OCCUPATION AND FINANCIAL DETAILS */}
+        {/* Section 5: OCCUPATION AND FINANCIAL DETAILS */}
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
@@ -1062,12 +933,11 @@ export default function NewCustomerPage() {
               <Input
                 label="Annual Income (₹)"
                 type="number"
-                min="0"
-                step="5000"
+                step="any"
                 value={formData.annualIncome}
                 onChange={(e) => setFormData({ ...formData, annualIncome: e.target.value })}
                 placeholder="e.g. 180000"
-                helperText="Annual gross household income in Indian Rupees"
+                helperText="Enter any numeric annual household income in Indian Rupees (no min/max restriction)"
               />
 
               <Select

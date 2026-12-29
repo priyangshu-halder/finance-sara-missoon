@@ -19,10 +19,12 @@ import {
   Building,
   User,
   Clock,
+  FileText,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { DocumentUploader } from "@/components/ui/DocumentUploader";
 import {
   Table,
   TableHeader,
@@ -84,6 +86,14 @@ interface SavingsAccountItem {
   status: string;
   createdAt: string;
   customer: CustomerItem;
+  documents?: Array<{
+    id: string;
+    fileName: string;
+    storagePath: string;
+    mimeType: string;
+    fileSize: number;
+    createdAt?: string;
+  }>;
   transactions?: SavingsTransactionItem[];
   interestPostings?: InterestPostingItem[];
   _count?: { transactions: number };
@@ -136,10 +146,12 @@ export function SavingsClient({
     minBalance: "100.0000",
     interestRate: "4.0000",
   });
+  const [openFiles, setOpenFiles] = useState<File[]>([]);
 
   const [depositForm, setDepositForm] = useState({
     accountId: "",
     amount: "",
+    businessDate: new Date().toISOString().slice(0, 10),
     transactionRef: `DEP-${Date.now().toString().slice(-6)}`,
     cashAccountId: cashAccounts[0]?.id || "",
     note: "",
@@ -148,6 +160,7 @@ export function SavingsClient({
   const [withdrawForm, setWithdrawForm] = useState({
     accountId: "",
     amount: "",
+    businessDate: new Date().toISOString().slice(0, 10),
     transactionRef: `WD-${Date.now().toString().slice(-6)}`,
     cashAccountId: cashAccounts[0]?.id || "",
     note: "",
@@ -202,16 +215,26 @@ export function SavingsClient({
     setSuccessMsg(null);
 
     try {
+      const formData = new FormData();
+      formData.append("customerId", openForm.customerId);
+      formData.append("accountNumber", openForm.accountNumber);
+      formData.append("productName", openForm.productName);
+      formData.append("minBalance", openForm.minBalance);
+      formData.append("interestRate", openForm.interestRate);
+      for (const f of openFiles) {
+        formData.append("documents", f);
+      }
+
       const res = await fetch("/api/savings/accounts", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(openForm),
+        body: formData,
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error?.message || "Failed to open savings account");
       }
       setSuccessMsg(`Account ${data.accountNumber} opened successfully!`);
+      setOpenFiles([]);
       setIsOpenModal(false);
       router.refresh();
     } catch (err: unknown) {
@@ -556,6 +579,7 @@ export function SavingsClient({
                             setDepositForm({
                               accountId: account.id,
                               amount: "",
+                              businessDate: new Date().toISOString().slice(0, 10),
                               transactionRef: `DEP-${Date.now().toString().slice(-6)}`,
                               cashAccountId: cashAccounts[0]?.id || "",
                               note: "",
@@ -576,6 +600,7 @@ export function SavingsClient({
                             setWithdrawForm({
                               accountId: account.id,
                               amount: "",
+                              businessDate: new Date().toISOString().slice(0, 10),
                               transactionRef: `WD-${Date.now().toString().slice(-6)}`,
                               cashAccountId: cashAccounts[0]?.id || "",
                               note: "",
@@ -626,7 +651,13 @@ export function SavingsClient({
                 <h3 className="font-bold text-slate-900 text-base">Open Member Savings Account</h3>
                 <p className="text-xs text-slate-500">Configure parameters and assign to member</p>
               </div>
-              <button onClick={() => setIsOpenModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => {
+                  setIsOpenModal(false);
+                  setOpenFiles([]);
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -694,8 +725,26 @@ export function SavingsClient({
                 </div>
               </div>
 
+              {/* Document Attachments */}
+              <div className="pt-2 border-t border-slate-200">
+                <DocumentUploader
+                  files={openFiles}
+                  onChange={setOpenFiles}
+                  label="Attach Account Opening & Supporting Documents"
+                  helperText="Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 400kb per document."
+                />
+              </div>
+
               <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsOpenModal(false)}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setIsOpenModal(false);
+                    setOpenFiles([]);
+                  }}
+                >
                   Cancel
                 </Button>
                 <Button type="submit" size="sm" isLoading={isLoading}>
@@ -735,6 +784,18 @@ export function SavingsClient({
                   className="w-full text-base font-bold font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-emerald-800"
                   required
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Deposit Date (Business Date)</label>
+                <input
+                  type="date"
+                  value={depositForm.businessDate}
+                  onChange={(e) => setDepositForm({ ...depositForm, businessDate: e.target.value })}
+                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  required
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Select a past date to record a backdated deposit.</p>
               </div>
 
               <div>
@@ -831,6 +892,18 @@ export function SavingsClient({
                   className="w-full text-base font-bold font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500 text-rose-800"
                   required
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Withdrawal Date (Business Date)</label>
+                <input
+                  type="date"
+                  value={withdrawForm.businessDate}
+                  onChange={(e) => setWithdrawForm({ ...withdrawForm, businessDate: e.target.value })}
+                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  required
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Select a past date to record a backdated withdrawal.</p>
               </div>
 
               <div>
@@ -994,6 +1067,54 @@ export function SavingsClient({
                 <span className="text-slate-400 font-medium">Interest Rate</span>
                 <p className="font-bold text-emerald-600">{detailedAccount.interestRate}% p.a.</p>
               </div>
+            </div>
+
+            {/* Attached Opening Documents */}
+            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 text-xs">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="font-bold uppercase tracking-wider text-[11px] text-slate-700 flex items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5 text-blue-600" />
+                  Account Opening & Supporting Documents ({detailedAccount.documents?.length || 0})
+                </span>
+              </div>
+              {detailedAccount.documents && detailedAccount.documents.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {detailedAccount.documents.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 pr-2">
+                        <FileText className="h-4 w-4 text-blue-600 shrink-0" />
+                        <span className="font-medium text-slate-800 truncate" title={doc.fileName}>
+                          {doc.fileName}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                          ({(doc.fileSize / 1024).toFixed(1)} KB)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <a
+                          href={`/api/savings/accounts/${detailedAccount.id}/documents/${doc.id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] text-blue-600 hover:text-blue-800 font-semibold px-2 py-0.5 rounded hover:bg-blue-50 border border-blue-200"
+                        >
+                          View
+                        </a>
+                        <a
+                          href={`/api/savings/accounts/${detailedAccount.id}/documents/${doc.id}?download=true`}
+                          className="text-[11px] text-slate-600 hover:text-slate-900 font-semibold px-2 py-0.5 rounded hover:bg-slate-100 border border-slate-200"
+                        >
+                          Download
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-slate-400 italic text-[11px]">No supporting documents attached when opening this account.</p>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto p-5">

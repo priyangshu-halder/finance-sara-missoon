@@ -76,6 +76,7 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
     name: "",
     loanAmount: "50000",
     repaymentPeriod: "12",
+    repaymentFrequency: "MONTHLY" as "MONTHLY" | "WEEKLY" | "QUARTERLY",
     totalRepaymentAmount: "54000",
     termsAndConditions: "",
     status: "PUBLISHED" as "PUBLISHED" | "DRAFT" | "ARCHIVED",
@@ -114,6 +115,7 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
       name: scheme.name,
       loanAmount: latestVersion?.principalAmount ?? latestVersion?.minPrincipal ?? "50000",
       repaymentPeriod: String(latestVersion?.termMonths ?? 12),
+      repaymentFrequency: ((latestVersion?.repaymentFrequency || "MONTHLY").toUpperCase() as "MONTHLY" | "WEEKLY" | "QUARTERLY"),
       totalRepaymentAmount: latestVersion?.totalRepaymentAmount ?? latestVersion?.minPrincipal ?? "54000",
       termsAndConditions: latestVersion?.termsAndConditions ?? "",
       status: (scheme.status as "PUBLISHED" | "DRAFT" | "ARCHIVED") ?? "PUBLISHED",
@@ -125,9 +127,18 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
   const editPeriodNum = parseInt(editForm.repaymentPeriod || "0", 10);
   const editTotalNum = parseFloat(editForm.totalRepaymentAmount || "0");
 
+  const editTotalInstallments =
+    !isNaN(editPeriodNum) && editPeriodNum > 0
+      ? editForm.repaymentFrequency === "WEEKLY"
+        ? Math.max(1, Math.round((editPeriodNum * 52) / 12))
+        : editForm.repaymentFrequency === "QUARTERLY"
+        ? Math.max(1, Math.round(editPeriodNum / 3))
+        : editPeriodNum
+      : 0;
+
   const editIndicativeEmi =
-    !isNaN(editTotalNum) && !isNaN(editPeriodNum) && editPeriodNum > 0
-      ? (editTotalNum / editPeriodNum).toLocaleString("en-IN", {
+    !isNaN(editTotalNum) && editTotalInstallments > 0
+      ? (editTotalNum / editTotalInstallments).toLocaleString("en-IN", {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })
@@ -174,6 +185,7 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
           name: editForm.name.trim(),
           loanAmount: String(editPrincipalNum),
           repaymentPeriod: editPeriodNum,
+          repaymentFrequency: editForm.repaymentFrequency,
           totalRepaymentAmount: String(editTotalNum),
           termsAndConditions: editForm.termsAndConditions.trim() || undefined,
           status: editForm.status,
@@ -379,7 +391,7 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
                 <TableHead>Loan Amount (Principal)</TableHead>
                 <TableHead>Repayment Period</TableHead>
                 <TableHead>Total Repayment</TableHead>
-                <TableHead>Indicative Monthly EMI</TableHead>
+                <TableHead>Indicative Installment</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Quick Actions</TableHead>
               </TableRow>
@@ -408,12 +420,21 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
                   const totalRepayVal =
                     currentVer?.totalRepaymentAmount ?? currentVer?.minPrincipal ?? principalVal;
                   const termMonthsVal = currentVer?.termMonths ?? 12;
+                  const freqVal = (currentVer?.repaymentFrequency || "MONTHLY").toUpperCase();
+                  const totalInstVal =
+                    freqVal === "WEEKLY"
+                      ? Math.max(1, Math.round((termMonthsVal * 52) / 12))
+                      : freqVal === "QUARTERLY"
+                      ? Math.max(1, Math.round(termMonthsVal / 3))
+                      : termMonthsVal;
+                  const freqSuffix =
+                    freqVal === "WEEKLY" ? "/ wk" : freqVal === "QUARTERLY" ? "/ qtr" : "/ mo";
 
                   const pNum = parseFloat(String(principalVal));
                   const tNum = parseFloat(String(totalRepayVal));
                   const emi =
-                    termMonthsVal > 0 && !isNaN(tNum)
-                      ? (tNum / termMonthsVal).toLocaleString("en-IN", {
+                    totalInstVal > 0 && !isNaN(tNum)
+                      ? (tNum / totalInstVal).toLocaleString("en-IN", {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
                         })
@@ -436,13 +457,20 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
                         ₹{pNum.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </TableCell>
                       <TableCell className="text-xs text-slate-700 font-semibold">
-                        {termMonthsVal} Months
+                        <div>{termMonthsVal} Months</div>
+                        <div className="text-[10px] font-bold uppercase text-blue-600">
+                          {freqVal === "WEEKLY"
+                            ? `Weekly (${totalInstVal} wks)`
+                            : freqVal === "QUARTERLY"
+                            ? `Quarterly (${totalInstVal} qtrs)`
+                            : "Monthly"}
+                        </div>
                       </TableCell>
                       <TableCell className="text-xs font-bold text-slate-900">
                         ₹{tNum.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </TableCell>
                       <TableCell className="text-xs font-semibold text-blue-700">
-                        ₹{emi} / mo
+                        ₹{emi} {freqSuffix}
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -565,7 +593,7 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-slate-700">Loan Amount (₹) *</label>
                   <Input
@@ -575,18 +603,6 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
                     step="any"
                     value={editForm.loanAmount}
                     onChange={(e) => setEditForm({ ...editForm, loanAmount: e.target.value })}
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-700">Duration (Mo) *</label>
-                  <Input
-                    required
-                    type="number"
-                    min="1"
-                    max="600"
-                    value={editForm.repaymentPeriod}
-                    onChange={(e) => setEditForm({ ...editForm, repaymentPeriod: e.target.value })}
                   />
                 </div>
 
@@ -601,15 +617,61 @@ export function LoanSchemesClient({ initialSchemes }: Props) {
                     onChange={(e) => setEditForm({ ...editForm, totalRepaymentAmount: e.target.value })}
                   />
                 </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Frequency *</label>
+                  <select
+                    required
+                    value={editForm.repaymentFrequency}
+                    onChange={(e) =>
+                      setEditForm({
+                        ...editForm,
+                        repaymentFrequency: e.target.value as "MONTHLY" | "WEEKLY" | "QUARTERLY",
+                      })
+                    }
+                    className="w-full h-10 px-3 py-2 text-xs text-slate-900 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    <option value="MONTHLY">Monthly</option>
+                    <option value="WEEKLY">Weekly</option>
+                    {editForm.repaymentFrequency === "QUARTERLY" && (
+                      <option value="QUARTERLY">Quarterly (Legacy)</option>
+                    )}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Duration (Mo) *</label>
+                  <Input
+                    required
+                    type="number"
+                    min="1"
+                    max="600"
+                    value={editForm.repaymentPeriod}
+                    onChange={(e) => setEditForm({ ...editForm, repaymentPeriod: e.target.value })}
+                  />
+                </div>
               </div>
 
               {editIndicativeEmi && (
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs flex items-center justify-between">
                   <span className="text-slate-600 flex items-center gap-1.5">
                     <Calculator className="h-3.5 w-3.5 text-blue-600" />
-                    Indicative Monthly Installment:
+                    Indicative{" "}
+                    {editForm.repaymentFrequency === "WEEKLY"
+                      ? `Weekly (${editTotalInstallments} wks)`
+                      : editForm.repaymentFrequency === "QUARTERLY"
+                      ? `Quarterly (${editTotalInstallments} qtrs)`
+                      : "Monthly"}{" "}
+                    Installment:
                   </span>
-                  <span className="font-bold text-slate-900">₹{editIndicativeEmi} / mo</span>
+                  <span className="font-bold text-slate-900">
+                    ₹{editIndicativeEmi}{" "}
+                    {editForm.repaymentFrequency === "WEEKLY"
+                      ? "/ wk"
+                      : editForm.repaymentFrequency === "QUARTERLY"
+                      ? "/ qtr"
+                      : "/ mo"}
+                  </span>
                 </div>
               )}
 

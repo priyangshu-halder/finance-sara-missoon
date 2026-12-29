@@ -1,8 +1,9 @@
 import React from "react";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { getCurrentUser } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, hasPermission } from "@/lib/permissions/auth-guard";
 import { getCustomerById } from "@/modules/customers/customer-service";
+import { CustomerDocumentsGallery, type UnifiedCustomerDoc } from "./CustomerDocumentsGallery";
 import {
   ArrowLeft,
   Edit,
@@ -49,6 +50,112 @@ export default async function CustomerDetailPage({ params }: Props) {
   const isKycVerified = Boolean(customer.aadhaarNumber);
   const applicationFormDoc = customer.documents?.find(
     (d: { documentType: string }) => d.documentType === "APPLICATION_FORM"
+  );
+
+  const canViewKycDocs = hasPermission(user, "customer.kyc.view");
+  const canViewLoanDocs =
+    user.isSuperAdmin ||
+    hasPermission(user, "loan.application.view") ||
+    hasPermission(user, "loan.application.create") ||
+    hasPermission(user, "loan.application.approve") ||
+    hasPermission(user, "loan.application.verify") ||
+    hasPermission(user, "loan.account.read");
+  const canViewSavingsDocs =
+    user.isSuperAdmin ||
+    hasPermission(user, "savings.account.view") ||
+    hasPermission(user, "savings.account.create") ||
+    hasPermission(user, "savings.account.manage");
+
+  const kycSlots = [
+    {
+      key: "passport",
+      label: "Passport Photo",
+      uploaded: Boolean(customer.passportPhoto),
+      url: customer.passportPhoto ? `/api/customers/${customer.id}/documents/passport` : null,
+      downloadUrl: customer.passportPhoto
+        ? `/api/customers/${customer.id}/documents/passport?download=true`
+        : null,
+      mimeHint: "image" as const,
+    },
+    {
+      key: "aadhaar-front",
+      label: "Aadhaar (Front)",
+      uploaded: Boolean(customer.aadhaarFrontDoc),
+      url: customer.aadhaarFrontDoc ? `/api/customers/${customer.id}/documents/aadhaar-front` : null,
+      downloadUrl: customer.aadhaarFrontDoc
+        ? `/api/customers/${customer.id}/documents/aadhaar-front?download=true`
+        : null,
+      mimeHint: "image" as const,
+    },
+    {
+      key: "aadhaar-back",
+      label: "Aadhaar (Back)",
+      uploaded: Boolean(customer.aadhaarBackDoc),
+      url: customer.aadhaarBackDoc ? `/api/customers/${customer.id}/documents/aadhaar-back` : null,
+      downloadUrl: customer.aadhaarBackDoc
+        ? `/api/customers/${customer.id}/documents/aadhaar-back?download=true`
+        : null,
+      mimeHint: "image" as const,
+    },
+    {
+      key: "pan",
+      label: "PAN Document",
+      uploaded: Boolean(customer.panPhoto),
+      url: customer.panPhoto ? `/api/customers/${customer.id}/documents/pan` : null,
+      downloadUrl: customer.panPhoto
+        ? `/api/customers/${customer.id}/documents/pan?download=true`
+        : null,
+      mimeHint: "image" as const,
+    },
+  ];
+
+  const extraCustomerDocs: UnifiedCustomerDoc[] = (customer.documents || []).map((doc) => ({
+    id: `cust-doc-${doc.id}`,
+    category: doc.documentType === "APPLICATION_FORM" ? "ONBOARDING" : "KYC",
+    title: doc.documentType === "APPLICATION_FORM" ? "Application Form" : doc.documentType.replace(/_/g, " "),
+    subtitle: doc.documentType,
+    fileName: doc.fileName,
+    mimeType: doc.mimeType,
+    fileSize: doc.fileSize,
+    uploadedAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : String(doc.createdAt),
+    viewUrl:
+      doc.documentType === "APPLICATION_FORM"
+        ? `/api/customers/${customer.id}/documents/application-form`
+        : `/api/customers/${customer.id}/documents/${doc.id}`,
+    downloadUrl:
+      doc.documentType === "APPLICATION_FORM"
+        ? `/api/customers/${customer.id}/documents/application-form?download=true`
+        : `/api/customers/${customer.id}/documents/${doc.id}?download=true`,
+  }));
+
+  const loanDocs: UnifiedCustomerDoc[] = (customer.loanApplications || []).flatMap((app) =>
+    (app.documents || []).map((doc) => ({
+      id: `loan-doc-${doc.id}`,
+      category: "LOAN" as const,
+      title: doc.fileName,
+      subtitle: `APP-${app.id.slice(0, 8).toUpperCase()} • ${app.scheme?.name || "Loan"} (${app.status})`,
+      fileName: doc.fileName,
+      mimeType: doc.mimeType,
+      fileSize: doc.fileSize,
+      uploadedAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : String(doc.createdAt),
+      viewUrl: `/api/loans/applications/${app.id}/documents/${doc.id}`,
+      downloadUrl: `/api/loans/applications/${app.id}/documents/${doc.id}?download=true`,
+    }))
+  );
+
+  const savingsDocs: UnifiedCustomerDoc[] = (customer.savingsAccounts || []).flatMap((acc) =>
+    (acc.documents || []).map((doc) => ({
+      id: `sav-doc-${doc.id}`,
+      category: "SAVINGS" as const,
+      title: doc.fileName,
+      subtitle: `${acc.accountNumber} • ${acc.productName || "Savings"} (${acc.status})`,
+      fileName: doc.fileName,
+      mimeType: doc.mimeType,
+      fileSize: doc.fileSize,
+      uploadedAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : String(doc.createdAt),
+      viewUrl: `/api/savings/accounts/${acc.id}/documents/${doc.id}`,
+      downloadUrl: `/api/savings/accounts/${acc.id}/documents/${doc.id}?download=true`,
+    }))
   );
 
   return (
@@ -207,19 +314,29 @@ export default async function CustomerDetailPage({ params }: Props) {
             </div>
 
             {applicationFormDoc ? (
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-semibold text-slate-800 block">Signed Application Form</span>
                   <span className="text-[11px] text-slate-400">Stored physical onboarding document copy</span>
                 </div>
-                <a
-                  href={`/api/customers/${customer.id}/documents/application-form?download=true`}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm transition-colors"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <FileText className="h-3.5 w-3.5" /> Download Application Form
-                </a>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={`/api/customers/${customer.id}/documents/application-form`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <FileText className="h-3.5 w-3.5" /> View Form
+                  </a>
+                  <a
+                    href={`/api/customers/${customer.id}/documents/application-form?download=true`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm transition-colors"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <FileText className="h-3.5 w-3.5" /> Download
+                  </a>
+                </div>
               </div>
             ) : (
               <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
@@ -311,104 +428,18 @@ export default async function CustomerDetailPage({ params }: Props) {
         </Card>
       </div>
 
-      {/* KYC Document Gallery */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
-            <FileText className="h-4 w-4 text-emerald-600" />
-            Uploaded Compliance Documents
-          </CardTitle>
-          <CardDescription>Dossier documents verified for KYC statutory compliance</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            {/* Passport Photo */}
-            <div className="border border-slate-200 rounded-lg p-3 text-center bg-slate-50">
-              <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Passport Photo</span>
-              {customer.passportPhoto ? (
-                <a
-                  href={`/api/customers/${customer.id}/documents/passport`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs text-emerald-600 font-bold hover:underline"
-                >
-                  View Photo
-                </a>
-              ) : (
-                <span className="text-[11px] text-slate-400">Not Uploaded</span>
-              )}
-            </div>
-
-            {/* Aadhaar Front */}
-            <div className="border border-slate-200 rounded-lg p-3 text-center bg-slate-50">
-              <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Aadhaar (Front)</span>
-              {customer.aadhaarFrontDoc ? (
-                <a
-                  href={`/api/customers/${customer.id}/documents/aadhaar-front`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs text-emerald-600 font-bold hover:underline"
-                >
-                  View Front
-                </a>
-              ) : (
-                <span className="text-[11px] text-slate-400">Not Uploaded</span>
-              )}
-            </div>
-
-            {/* Aadhaar Back */}
-            <div className="border border-slate-200 rounded-lg p-3 text-center bg-slate-50">
-              <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Aadhaar (Back)</span>
-              {customer.aadhaarBackDoc ? (
-                <a
-                  href={`/api/customers/${customer.id}/documents/aadhaar-back`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs text-emerald-600 font-bold hover:underline"
-                >
-                  View Back
-                </a>
-              ) : (
-                <span className="text-[11px] text-slate-400">Not Uploaded</span>
-              )}
-            </div>
-
-            {/* PAN Card */}
-            <div className="border border-slate-200 rounded-lg p-3 text-center bg-slate-50">
-              <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">PAN Document</span>
-              {customer.panPhoto ? (
-                <a
-                  href={`/api/customers/${customer.id}/documents/pan`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs text-emerald-600 font-bold hover:underline"
-                >
-                  View PAN
-                </a>
-              ) : (
-                <span className="text-[11px] text-slate-400">Not Uploaded</span>
-              )}
-            </div>
-
-            {/* Application Form */}
-            <div className="border border-slate-200 rounded-lg p-3 text-center bg-slate-50">
-              <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Application Form</span>
-              {applicationFormDoc ? (
-                <a
-                  href={`/api/customers/${customer.id}/documents/application-form?download=true`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs text-emerald-600 font-bold hover:underline"
-                >
-                  Download Form
-                </a>
-              ) : (
-                <span className="text-[11px] text-slate-400">Not Uploaded</span>
-              )}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {/* All Borrower Documents & KYC Gallery */}
+      <CustomerDocumentsGallery
+        customerId={customer.id}
+        customerName={customer.fullName}
+        canViewKycDocs={canViewKycDocs}
+        canViewLoanDocs={canViewLoanDocs}
+        canViewSavingsDocs={canViewSavingsDocs}
+        kycSlots={kycSlots}
+        extraCustomerDocs={extraCustomerDocs}
+        loanDocs={loanDocs}
+        savingsDocs={savingsDocs}
+      />
     </div>
   );
 }

@@ -192,6 +192,51 @@ async function main() {
 
   // Seed Accounting Foundation
   await seedAccountingData();
+
+  // Seed Default Term Deposit Products (FD & RD Schemes)
+  const existingFd = await prisma.depositProduct.findFirst({
+    where: { organizationId: org.id, productType: "FD" },
+  });
+  if (!existingFd) {
+    await prisma.depositProduct.create({
+      data: {
+        organizationId: org.id,
+        code: "FD-STD-12M",
+        name: "Standard Fixed Deposit (12M - 8.5%)",
+        productType: "FD",
+        interestRate: "8.5000",
+        interestMethod: "SIMPLE",
+        termMonths: 12,
+        minPrincipal: "1000.0000",
+        maxPrincipal: "10000000.0000",
+        prematurePenaltyRate: "1.0000",
+        installmentFrequency: "MONTHLY",
+        status: "ACTIVE",
+      },
+    });
+  }
+
+  const existingRd = await prisma.depositProduct.findFirst({
+    where: { organizationId: org.id, productType: "RD" },
+  });
+  if (!existingRd) {
+    await prisma.depositProduct.create({
+      data: {
+        organizationId: org.id,
+        code: "RD-STD-12M",
+        name: "Standard Recurring Deposit (12M - 7.0%)",
+        productType: "RD",
+        interestRate: "7.0000",
+        interestMethod: "SIMPLE",
+        termMonths: 12,
+        minPrincipal: "100.0000",
+        maxPrincipal: "1000000.0000",
+        prematurePenaltyRate: "1.0000",
+        installmentFrequency: "MONTHLY",
+        status: "ACTIVE",
+      },
+    });
+  }
 }
 
 main()

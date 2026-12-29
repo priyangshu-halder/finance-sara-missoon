@@ -318,7 +318,7 @@ export function EditCustomerClient({ initialCustomer, groups }: Props) {
     setSuccess(false);
 
     if (!formData.groupId || !formData.groupId.trim()) {
-      setError("Center / Group is required. Every customer must belong to a group.");
+      setError("Center / Group is required. No customer can be registered individually, every customer must be assigned under a group.");
       setLoading(false);
       return;
     }
@@ -371,9 +371,9 @@ export function EditCustomerClient({ initialCustomer, groups }: Props) {
     }
 
     if (formData.annualIncome !== "" && formData.annualIncome !== undefined) {
-      const inc = parseFloat(formData.annualIncome);
-      if (isNaN(inc) || inc < 0) {
-        setError("ANNUAL INCOME must be a valid non-negative amount.");
+      const inc = Number(formData.annualIncome);
+      if (!Number.isFinite(inc)) {
+        setError("ANNUAL INCOME must be a valid number.");
         setLoading(false);
         return;
       }
@@ -632,7 +632,7 @@ export function EditCustomerClient({ initialCustomer, groups }: Props) {
                   required
                   value={formData.groupId}
                   onChange={(e) => setFormData({ ...formData, groupId: e.target.value })}
-                  helperText="Every customer must belong to a verified center/group."
+                  helperText="No customer can be registered individually; every customer must be assigned under a verified center/group."
                 >
                   <option value="">-- Select a Center / Group * --</option>
                   {groups.map((g) => (
@@ -1118,8 +1118,7 @@ export function EditCustomerClient({ initialCustomer, groups }: Props) {
               <Input
                 label="Annual Income (₹)"
                 type="number"
-                min="0"
-                step="5000"
+                step="any"
                 value={formData.annualIncome}
                 onChange={(e) => setFormData({ ...formData, annualIncome: e.target.value })}
               />

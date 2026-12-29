@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { clsx } from "clsx";
@@ -22,12 +22,49 @@ import {
   History,
   Settings,
   KeyRound,
+  CalendarClock,
+  ChevronDown,
+  Landmark,
+  ShieldCheck,
+  type LucideIcon,
 } from "lucide-react";
 import type { PublicSettings } from "@/modules/settings/settings-service";
 
 interface SidebarProps {
   isSuperAdmin?: boolean;
   branding?: PublicSettings;
+}
+
+interface NavLinkItem {
+  type: "link";
+  href: string;
+  label: string;
+  icon: LucideIcon;
+}
+
+interface NavChildItem {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+}
+
+interface NavGroupItem {
+  type: "group";
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  children: NavChildItem[];
+}
+
+type NavEntry = NavLinkItem | NavGroupItem;
+
+function isHrefActive(pathname: string, href: string): boolean {
+  return (
+    pathname === href ||
+    (href !== "/dashboard" &&
+      href !== "/collections" &&
+      pathname.startsWith(href + "/"))
+  );
 }
 
 export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
@@ -54,29 +91,105 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
     }
   }, [branding]);
 
-  const navItems = [
-    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/customers", label: "Customer Portal", icon: Users },
-    { href: "/groups", label: "Centers & Groups", icon: Building },
-    { href: "/loans", label: "Loans", icon: BadgePercent },
-    { href: "/collections", label: "Daily Collections", icon: Receipt },
-    { href: "/collections/advance", label: "Advance Collection", icon: FastForward },
-    { href: "/collections/due", label: "Due Collection", icon: Clock },
-    { href: "/collections/sheet", label: "Collection Sheet", icon: FileSpreadsheet },
-    { href: "/collections/history", label: "Collection History", icon: History },
-    { href: "/savings", label: "Savings Accounts", icon: PiggyBank },
-    { href: "/deposits", label: "RD & FD Deposits", icon: Wallet },
-    { href: "/expenses", label: "Expenses", icon: FileText },
-    { href: "/accounting", label: "Accounting & Ledger", icon: BookOpen },
-    { href: "/reports", label: "Reports & KPIs", icon: BarChart3 },
-    ...(isSuperAdmin
-      ? [
-          { href: "/admin/users", label: "Staff Directory", icon: ShieldAlert },
-          { href: "/admin/permissions", label: "Staff Permissions", icon: KeyRound },
-          { href: "/settings", label: "System Settings", icon: Settings },
-        ]
-      : []),
-  ];
+  const navItems: NavEntry[] = useMemo(
+    () => [
+      { type: "link", href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+      {
+        type: "group",
+        id: "customers",
+        label: "Customers",
+        icon: Users,
+        children: [
+          { href: "/customers", label: "Customer Portal", icon: Users },
+          { href: "/groups", label: "Centers & Groups", icon: Building },
+        ],
+      },
+      { type: "link", href: "/loans", label: "Loans", icon: BadgePercent },
+      {
+        type: "group",
+        id: "collections",
+        label: "Collections",
+        icon: Receipt,
+        children: [
+          { href: "/collections", label: "Daily Collections", icon: Receipt },
+          { href: "/collections/due", label: "Due Collection", icon: Clock },
+          { href: "/collections/advance", label: "Advance Collection", icon: FastForward },
+          { href: "/collections/sheet", label: "Collection Sheet", icon: FileSpreadsheet },
+          { href: "/collections/history", label: "Collection History", icon: History },
+        ],
+      },
+      {
+        type: "group",
+        id: "deposits-savings",
+        label: "Deposits & Savings",
+        icon: Landmark,
+        children: [
+          { href: "/savings", label: "Savings Accounts", icon: PiggyBank },
+          { href: "/deposits", label: "RD & FD Deposits", icon: Wallet },
+        ],
+      },
+      {
+        type: "group",
+        id: "finance-accounting",
+        label: "Accounting",
+        icon: BookOpen,
+        children: [
+          { href: "/expenses", label: "Expenses", icon: FileText },
+          { href: "/accounting", label: "Accounting & Ledger", icon: BookOpen },
+          { href: "/backdated-entries", label: "Backdated Entries", icon: CalendarClock },
+        ],
+      },
+      { type: "link", href: "/reports", label: "Reports & KPIs", icon: BarChart3 },
+      ...(isSuperAdmin
+        ? [
+            {
+              type: "group" as const,
+              id: "administration",
+              label: "Administration",
+              icon: ShieldCheck,
+              children: [
+                { href: "/admin/users", label: "Staff Directory", icon: ShieldAlert },
+                { href: "/admin/permissions", label: "Staff Permissions", icon: KeyRound },
+                { href: "/settings", label: "System Settings", icon: Settings },
+              ],
+            },
+          ]
+        : []),
+    ],
+    [isSuperAdmin]
+  );
+
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    const initial: Record<string, boolean> = {};
+    for (const item of navItems) {
+      if (item.type === "group") {
+        initial[item.id] = item.children.some((child) => isHrefActive(pathname, child.href));
+      }
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    setOpenGroups((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of navItems) {
+        if (
+          item.type === "group" &&
+          item.children.some((child) => isHrefActive(pathname, child.href)) &&
+          !prev[item.id]
+        ) {
+          next[item.id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [pathname, navItems]);
+
+  const toggleGroup = (id: string) => {
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   return (
     <aside className="w-64 border-r border-slate-200 bg-white flex flex-col h-screen shrink-0">
@@ -99,29 +212,98 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
         </Link>
       </div>
 
-      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+      <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Sidebar navigation">
         {navItems.map((item) => {
           const Icon = item.icon;
-          const isActive =
-            pathname === item.href ||
-            (item.href !== "/dashboard" &&
-              item.href !== "/collections" &&
-              pathname.startsWith(item.href + "/"));
+
+          if (item.type === "link") {
+            const isActive = isHrefActive(pathname, item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={clsx(
+                  "flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
+                  isActive
+                    ? "bg-blue-50 text-blue-700 font-semibold"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                )}
+              >
+                <Icon className={clsx("h-4 w-4 shrink-0", isActive ? "text-blue-700" : "text-slate-400")} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          }
+
+          const hasActiveChild = item.children.some((child) => isHrefActive(pathname, child.href));
+          const isOpen = !!openGroups[item.id];
+          const panelId = `nav-group-${item.id}`;
 
           return (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={clsx(
-                "flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                isActive
-                  ? "bg-blue-50 text-blue-700 font-semibold"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            <div key={item.id} className="space-y-0.5">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                aria-controls={panelId}
+                onClick={() => toggleGroup(item.id)}
+                className={clsx(
+                  "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
+                  hasActiveChild
+                    ? "bg-blue-50/70 text-blue-700 font-semibold"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                )}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon
+                    className={clsx(
+                      "h-4 w-4 shrink-0",
+                      hasActiveChild ? "text-blue-700" : "text-slate-400"
+                    )}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <ChevronDown
+                  className={clsx(
+                    "h-4 w-4 shrink-0 transition-transform duration-150",
+                    hasActiveChild ? "text-blue-600" : "text-slate-400",
+                    isOpen && "rotate-180"
+                  )}
+                />
+              </button>
+
+              {isOpen && (
+                <div
+                  id={panelId}
+                  className="ml-5 pl-2.5 border-l border-slate-200 space-y-0.5 py-0.5"
+                >
+                  {item.children.map((child) => {
+                    const ChildIcon = child.icon;
+                    const isActive = isHrefActive(pathname, child.href);
+
+                    return (
+                      <Link
+                        key={child.href}
+                        href={child.href}
+                        className={clsx(
+                          "flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors",
+                          isActive
+                            ? "bg-blue-50 text-blue-700 font-semibold"
+                            : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                        )}
+                      >
+                        <ChildIcon
+                          className={clsx(
+                            "h-3.5 w-3.5 shrink-0",
+                            isActive ? "text-blue-700" : "text-slate-400"
+                          )}
+                        />
+                        <span className="truncate">{child.label}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
               )}
-            >
-              <Icon className={clsx("h-4 w-4 shrink-0", isActive ? "text-blue-700" : "text-slate-400")} />
-              <span>{item.label}</span>
-            </Link>
+            </div>
           );
         })}
       </nav>

@@ -166,4 +166,90 @@ describe("Loan application workflow", () => {
     expect(rejected.status).toBe("REJECTED");
     expect(rejected.rejectionReason).toBe("Insufficient supporting documents");
   });
+
+  it("creates a loan application with multiple document attachments (max 400KB per document)", async () => {
+    const doc1 = {
+      fileName: "signed_loan_application.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.4 sample content for loan application form"),
+    };
+    const doc2 = {
+      fileName: "collateral_inspection.jpg",
+      mimeType: "image/jpeg",
+      buffer: Buffer.from("fake-jpeg-binary-under-400kb"),
+    };
+
+    const appWithDocs = await createLoanApplication(
+      adminUser,
+      {
+        organizationId: adminUser.organizationId,
+        customerId,
+        schemeId,
+        requestedPrincipal: "75000.0000",
+        requestedTermMonths: 12,
+        purpose: "Livestock trading with physical documents",
+        status: "DRAFT",
+      },
+      [doc1, doc2]
+    );
+
+    expect(appWithDocs.documents).toBeDefined();
+    expect(appWithDocs.documents?.length).toBe(2);
+
+    const dbDocs = await prisma.loanApplicationDocument.findMany({
+      where: { applicationId: appWithDocs.id },
+    });
+    expect(dbDocs.length).toBe(2);
+    expect(dbDocs.map((d) => d.fileName)).toContain("signed_loan_application.pdf");
+    expect(dbDocs.map((d) => d.fileName)).toContain("collateral_inspection.jpg");
+  });
+
+  it("rejects loan application document upload when file size exceeds 400KB", async () => {
+    const oversizedBuffer = Buffer.alloc(401 * 1024, "A"); // 401 KB > 400 KB limit
+    const oversizedDoc = {
+      fileName: "oversized_app.pdf",
+      mimeType: "application/pdf",
+      buffer: oversizedBuffer,
+    };
+
+    await expect(
+      createLoanApplication(
+        adminUser,
+        {
+          organizationId: adminUser.organizationId,
+          customerId,
+          schemeId,
+          requestedPrincipal: "50000.0000",
+          requestedTermMonths: 12,
+          purpose: "Oversized document test",
+          status: "DRAFT",
+        },
+        [oversizedDoc]
+      )
+    ).rejects.toThrow(ValidationError);
+  });
+
+  it("rejects loan application document upload when format is unsupported", async () => {
+    const invalidDoc = {
+      fileName: "malicious_script.exe",
+      mimeType: "application/x-msdownload",
+      buffer: Buffer.from("MZ dummy executable"),
+    };
+
+    await expect(
+      createLoanApplication(
+        adminUser,
+        {
+          organizationId: adminUser.organizationId,
+          customerId,
+          schemeId,
+          requestedPrincipal: "50000.0000",
+          requestedTermMonths: 12,
+          purpose: "Unsupported file test",
+          status: "DRAFT",
+        },
+        [invalidDoc]
+      )
+    ).rejects.toThrow(ValidationError);
+  });
 });

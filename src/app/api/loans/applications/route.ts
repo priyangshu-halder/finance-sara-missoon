@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/permissions/auth-guard";
 import {
   createLoanApplication,
   getLoanApplications,
+  UploadedDocumentFile,
 } from "@/modules/loans/loan-application-service";
 import { AppError } from "@/lib/errors/app-error";
 
@@ -54,6 +55,37 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const contentType = req.headers.get("content-type") || "";
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await req.formData();
+      const files: UploadedDocumentFile[] = [];
+      const payload: Record<string, unknown> = {
+        organizationId: user.organizationId,
+      };
+
+      formData.forEach((value, key) => {
+        if (key !== "documents" && typeof value === "string") {
+          payload[key] = value;
+        }
+      });
+
+      const fileEntries = formData.getAll("documents");
+      for (const entry of fileEntries) {
+        if (entry instanceof File && entry.size > 0) {
+          const buffer = Buffer.from(await entry.arrayBuffer());
+          files.push({
+            fileName: entry.name,
+            mimeType: entry.type || "application/octet-stream",
+            buffer,
+          });
+        }
+      }
+
+      const application = await createLoanApplication(user, payload as any, files);
+      return NextResponse.json({ success: true, application }, { status: 201 });
+    }
+
     const body = await req.json();
     const application = await createLoanApplication(user, {
       ...body,
@@ -72,4 +104,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
 

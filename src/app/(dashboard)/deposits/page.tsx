@@ -7,6 +7,7 @@ import {
 } from "@/modules/term-deposits/term-deposit-service";
 import { getSavingsAccounts } from "@/modules/savings/savings-service";
 import { getCustomers } from "@/modules/customers/customer-service";
+import { getCompanySettings } from "@/modules/settings/settings-service";
 import { DepositsClient } from "./DepositsClient";
 import Decimal from "decimal.js";
 
@@ -16,7 +17,7 @@ export default async function DepositsPage() {
 
   requirePermission(user, "deposit.product.manage");
 
-  const [products, accountsResult, savingsAccountsResult, customersResult, cashAccounts] =
+  const [products, accountsResult, savingsAccountsResult, customersResult, cashAccounts, companySettings] =
     await Promise.all([
       getDepositProducts(user),
       getTermDepositAccounts(user, { limit: 100 }),
@@ -32,6 +33,7 @@ export default async function DepositsPage() {
           balance: true,
         },
       }),
+      getCompanySettings(user.organizationId),
     ]);
 
   // Aggregate metrics
@@ -66,6 +68,15 @@ export default async function DepositsPage() {
   const serializedCustomers = JSON.parse(JSON.stringify(customersResult.items));
   const serializedCashAccounts = JSON.parse(JSON.stringify(cashAccounts));
 
+  const companyInfo = {
+    companyName: companySettings.companyName,
+    companyLogo: companySettings.companyLogo,
+    companyAddress: companySettings.companyAddress,
+    phoneNumber: companySettings.phoneNumber,
+    officialEmail: companySettings.officialEmail,
+    companyRegistrationDetails: companySettings.companyRegistrationDetails,
+  };
+
   return (
     <DepositsClient
       summary={summary}
@@ -74,6 +85,7 @@ export default async function DepositsPage() {
       savingsAccounts={serializedSavingsAccounts}
       customers={serializedCustomers}
       cashAccounts={serializedCashAccounts}
+      companyInfo={companyInfo}
       currentUserRole={user.roles[0]}
     />
   );

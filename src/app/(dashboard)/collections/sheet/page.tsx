@@ -19,6 +19,7 @@ export default async function CollectionSheetPage() {
           include: {
             customer: {
               include: {
+                group: true,
                 customerGroups: { include: { group: true } },
               },
             },
@@ -38,6 +39,7 @@ export default async function CollectionSheetPage() {
       include: {
         customer: {
           include: {
+            group: true,
             customerGroups: { include: { group: true } },
           },
         },
@@ -60,7 +62,13 @@ export default async function CollectionSheetPage() {
 
   // 1. Process Paid Receipts
   for (const r of receipts) {
-    const group = r.loanAccount.customer.customerGroups[0]?.group;
+    const cust = r.loanAccount.customer;
+    const group = cust.group || cust.customerGroups[0]?.group;
+    const groupIds = [
+      cust.groupId,
+      cust.group?.id,
+      ...(cust.customerGroups?.map((cg) => cg.group?.id || cg.groupId) || []),
+    ].filter(Boolean) as string[];
     const mode = r.paymentMethod === "BANK_TRANSFER" ? "NETBANKING" : r.paymentMethod;
 
     records.push({
@@ -68,11 +76,12 @@ export default async function CollectionSheetPage() {
       type: "PAID",
       date: r.businessDate,
       receiptNumber: r.receiptNumber,
-      customerCode: r.loanAccount.customer.customerCode,
-      customerName: r.loanAccount.customer.fullName,
-      phone: r.loanAccount.customer.phone,
-      groupName: group?.name || "Independent",
-      groupId: group?.id || null,
+      customerCode: cust.customerCode,
+      customerName: cust.fullName,
+      phone: cust.phone,
+      groupName: group?.name || "Assigned Group",
+      groupId: group?.id || cust.groupId || null,
+      groupIds,
       loanAccountNumber: r.loanAccount.loanAccountNumber,
       schemeName: r.loanAccount.scheme.name,
       dueAmount: r.amount.toString(),
@@ -87,7 +96,13 @@ export default async function CollectionSheetPage() {
     const inst = acc.installments[0];
     if (!inst) continue;
 
-    const group = acc.customer.customerGroups[0]?.group;
+    const cust = acc.customer;
+    const group = cust.group || cust.customerGroups[0]?.group;
+    const groupIds = [
+      cust.groupId,
+      cust.group?.id,
+      ...(cust.customerGroups?.map((cg) => cg.group?.id || cg.groupId) || []),
+    ].filter(Boolean) as string[];
     const remainingDue = (Number(inst.totalDue) - Number(inst.totalPaid)).toFixed(2);
     const instDueDateStr = inst.dueDate.toISOString().slice(0, 10);
 
@@ -96,11 +111,12 @@ export default async function CollectionSheetPage() {
       type: "DUE",
       date: instDueDateStr,
       receiptNumber: "",
-      customerCode: acc.customer.customerCode,
-      customerName: acc.customer.fullName,
-      phone: acc.customer.phone,
-      groupName: group?.name || "Independent",
-      groupId: group?.id || null,
+      customerCode: cust.customerCode,
+      customerName: cust.fullName,
+      phone: cust.phone,
+      groupName: group?.name || "Assigned Group",
+      groupId: group?.id || cust.groupId || null,
+      groupIds,
       loanAccountNumber: acc.loanAccountNumber,
       schemeName: acc.scheme.name,
       dueAmount: remainingDue,

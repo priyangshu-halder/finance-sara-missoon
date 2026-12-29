@@ -13,13 +13,23 @@ import {
   requireAnyPermission,
 } from "@/lib/permissions/auth-guard";
 import { AuthenticatedUser } from "@/lib/permissions/types";
+import {
+  validateDocumentAttachmentFile,
+  saveLoanApplicationDocument,
+} from "@/lib/storage/storage-provider";
+
+export interface UploadedDocumentFile {
+  fileName: string;
+  mimeType: string;
+  buffer: Buffer;
+}
 
 const createApplicationSchema = z.object({
   organizationId: z.string().uuid(),
   customerId: z.string().uuid(),
   schemeId: z.string().uuid(),
   requestedPrincipal: z.string().refine((v) => Number(v) > 0, "Requested principal must be greater than zero").optional(),
-  requestedTermMonths: z.number().int().min(1).max(600).optional(),
+  requestedTermMonths: z.coerce.number().int().min(1).max(600).optional(),
   totalRepaymentAmount: z.string().refine((v) => Number(v) > 0, "Total repayment amount must be greater than zero").optional(),
   purpose: z.string().min(3).max(300),
   status: z.enum(["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"]).default("DRAFT"),
@@ -41,7 +51,8 @@ const decisionSchema = z.object({
 
 export async function createLoanApplication(
   caller: AuthenticatedUser,
-  input: z.input<typeof createApplicationSchema>
+  input: z.input<typeof createApplicationSchema>,
+  files?: UploadedDocumentFile[]
 ) {
   requireOrganizationScope(caller, input.organizationId);
   requirePermission(caller, "loan.application.create");
@@ -52,6 +63,13 @@ export async function createLoanApplication(
   }
 
   const payload = parsed.data;
+
+  // Validate files up-front before creating database records
+  if (files && files.length > 0) {
+    for (const file of files) {
+      validateDocumentAttachmentFile(file.fileName, file.mimeType, file.buffer.length);
+    }
+  }
 
   const customer = await prisma.customer.findUnique({ where: { id: payload.customerId } });
   if (!customer || customer.organizationId !== payload.organizationId) {
@@ -82,7 +100,7 @@ export async function createLoanApplication(
     totalRepayment = principal;
   }
 
-  return prisma.loanApplication.create({
+  const application = await prisma.loanApplication.create({
     data: {
       organizationId: payload.organizationId,
       customerId: payload.customerId,
@@ -95,7 +113,39 @@ export async function createLoanApplication(
       submittedById: caller.userId,
       createdById: caller.userId,
     },
+    include: {
+      documents: true,
+      customer: true,
+      scheme: true,
+    },
   });
+
+  if (files && files.length > 0) {
+    for (const file of files) {
+      const stored = await saveLoanApplicationDocument(payload.organizationId, application.id, file);
+      await prisma.loanApplicationDocument.create({
+        data: {
+          organizationId: payload.organizationId,
+          applicationId: application.id,
+          fileName: stored.fileName,
+          storagePath: stored.storagePath,
+          mimeType: stored.mimeType,
+          fileSize: stored.fileSize,
+        },
+      });
+    }
+
+    return prisma.loanApplication.findUniqueOrThrow({
+      where: { id: application.id },
+      include: {
+        documents: true,
+        customer: true,
+        scheme: true,
+      },
+    });
+  }
+
+  return application;
 }
 
 export async function submitLoanApplication(
@@ -425,6 +475,7 @@ export async function getLoanApplications(
             loanAccountId: true,
           },
         },
+        documents: true,
       },
       orderBy: { createdAt: "desc" },
       take: options.limit ?? 50,
@@ -462,6 +513,7 @@ export async function getLoanApplicationById(caller: AuthenticatedUser, applicat
           loanAccount: true,
         },
       },
+      documents: true,
     },
   });
 

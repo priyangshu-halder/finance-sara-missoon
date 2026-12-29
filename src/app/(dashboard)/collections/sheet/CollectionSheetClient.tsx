@@ -42,6 +42,7 @@ export interface SheetRecordItem {
   phone: string;
   groupName: string;
   groupId: string | null;
+  groupIds?: string[];
   loanAccountNumber: string;
   schemeName: string;
   dueAmount: string;
@@ -107,7 +108,10 @@ export function CollectionSheetClient({
       // Status check
       const matchesStatus = statusFilter === "ALL" || r.type === statusFilter;
       // Group check
-      const matchesGroup = selectedGroupId === "ALL" || r.groupId === selectedGroupId;
+      const matchesGroup =
+        selectedGroupId === "ALL" ||
+        r.groupId === selectedGroupId ||
+        r.groupIds?.includes(selectedGroupId);
       // Search check
       const term = searchQuery.toLowerCase().trim();
       const matchesSearch =

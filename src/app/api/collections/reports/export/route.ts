@@ -67,9 +67,10 @@ export async function GET(req: NextRequest) {
             ? {
                 loanAccount: {
                   customer: {
-                    customerGroups: {
-                      some: { groupId },
-                    },
+                    OR: [
+                      { groupId },
+                      { customerGroups: { some: { groupId } } },
+                    ],
                   },
                 },
               }
@@ -80,6 +81,7 @@ export async function GET(req: NextRequest) {
             include: {
               customer: {
                 include: {
+                  group: true,
                   customerGroups: {
                     include: { group: true },
                   },
@@ -96,7 +98,9 @@ export async function GET(req: NextRequest) {
 
       for (const r of receipts) {
         const groupName =
-          r.loanAccount.customer.customerGroups[0]?.group?.name || "Independent";
+          r.loanAccount.customer.group?.name ||
+          r.loanAccount.customer.customerGroups[0]?.group?.name ||
+          "Assigned Group";
         const alloc = r.allocations[0];
         const pAmt = alloc ? alloc.principalAmount.toString() : "0.00";
         const iAmt = alloc ? alloc.interestAmount.toString() : "0.00";
@@ -139,9 +143,10 @@ export async function GET(req: NextRequest) {
             ? {
                 loanAccount: {
                   customer: {
-                    customerGroups: {
-                      some: { groupId },
-                    },
+                    OR: [
+                      { groupId },
+                      { customerGroups: { some: { groupId } } },
+                    ],
                   },
                 },
               }
@@ -152,6 +157,7 @@ export async function GET(req: NextRequest) {
             include: {
               customer: {
                 include: {
+                  group: true,
                   customerGroups: {
                     include: { group: true },
                   },
@@ -166,7 +172,9 @@ export async function GET(req: NextRequest) {
 
       for (const inst of installments) {
         const groupName =
-          inst.loanAccount.customer.customerGroups[0]?.group?.name || "Independent";
+          inst.loanAccount.customer.group?.name ||
+          inst.loanAccount.customer.customerGroups[0]?.group?.name ||
+          "Assigned Group";
         const remainingDue = (
           Number(inst.totalDue) - Number(inst.totalPaid)
         ).toFixed(2);

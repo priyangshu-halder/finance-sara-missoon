@@ -26,6 +26,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || undefined;
     const branchId = searchParams.get("branchId") || undefined;
+    const groupId = searchParams.get("groupId") || undefined;
     const status = searchParams.get("status") || undefined;
     const kycStatus = searchParams.get("kycStatus") || undefined;
 
@@ -33,6 +34,7 @@ export async function GET(req: NextRequest) {
     const result = await getCustomers(user, {
       search,
       branchId,
+      groupId,
       status,
       kycStatus,
       page: 1,

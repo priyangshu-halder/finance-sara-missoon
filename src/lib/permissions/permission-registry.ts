@@ -611,6 +611,7 @@ export const REUSABLE_PERMISSION_PROFILES: ReusableProfileDef[] = [
     permissions: [
       "customer.list.view",
       "customer.detail.view",
+      "customer.kyc.view",
       "customer.create",
       "customer.edit",
       "customer.kyc.upload",
@@ -621,6 +622,7 @@ export const REUSABLE_PERMISSION_PROFILES: ReusableProfileDef[] = [
       "loan.application.edit",
       "loan.application.submit",
       "loan.account.read",
+      "loan.reports.view",
       "collection.record.view",
       "collection.receipt.create",
       "savings.account.view",
@@ -633,6 +635,7 @@ export const REUSABLE_PERMISSION_PROFILES: ReusableProfileDef[] = [
       "group.create",
       "group.edit",
       "reports.customer.view",
+      "reports.loan.view",
       "document.print",
     ],
   },

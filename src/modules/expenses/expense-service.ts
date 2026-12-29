@@ -3,7 +3,11 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { recordAuditEvent } from "@/modules/audit/audit-service";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors/app-error";
-import { requireOrganizationScope, requirePermission } from "@/lib/permissions/auth-guard";
+import {
+  requireAnyPermission,
+  requireOrganizationScope,
+  requirePermission,
+} from "@/lib/permissions/auth-guard";
 import { AuthenticatedUser } from "@/lib/permissions/types";
 import { postJournalEntry, reverseJournalEntry, JournalLineInput } from "@/modules/accounting/posting-service";
 import { getTodayBusinessDate } from "@/lib/dates/dates";
@@ -458,7 +462,7 @@ export async function postExpensePayment(
   input: z.input<typeof postExpensePaymentSchema>
 ) {
   requireOrganizationScope(caller, input.organizationId);
-  requirePermission(caller, "expense.post");
+  requireAnyPermission(caller, "expense.post", "expense.payment.record");
 
   const parsed = postExpensePaymentSchema.safeParse(input);
   if (!parsed.success) {
@@ -589,7 +593,7 @@ export async function reverseExpensePayment(
   input: z.input<typeof reverseExpenseSchema>
 ) {
   requireOrganizationScope(caller, input.organizationId);
-  requirePermission(caller, "expense.post");
+  requireAnyPermission(caller, "expense.post", "expense.reverse");
 
   const parsed = reverseExpenseSchema.safeParse(input);
   if (!parsed.success) {

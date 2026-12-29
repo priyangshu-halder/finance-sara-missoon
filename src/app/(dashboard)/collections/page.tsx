@@ -3,6 +3,7 @@ import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard"
 import { prisma } from "@/lib/db/prisma";
 import { getCollectionReceipts } from "@/modules/collections/collection-receipt-service";
 import { getOverdueQueue } from "@/modules/collections/overdue-service";
+import { getTodayBusinessDate } from "@/lib/dates/dates";
 import { CollectionsClient } from "./CollectionsClient";
 
 export default async function CollectionsPage() {
@@ -39,6 +40,7 @@ export default async function CollectionsPage() {
       include: {
         customer: {
           include: {
+            group: true,
             customerGroups: {
               include: {
                 group: true,
@@ -67,6 +69,7 @@ export default async function CollectionsPage() {
         id: true,
         name: true,
         code: true,
+        meetingDay: true,
       },
       orderBy: { name: "asc" },
     }),
@@ -89,7 +92,25 @@ export default async function CollectionsPage() {
       ? (Number(inst.totalDue) - Number(inst.totalPaid)).toFixed(2)
       : parseFloat(acc.principalOutstanding.toString()).toFixed(2);
 
-    const group = acc.customer.customerGroups[0]?.group;
+    const primaryGroup = acc.customer.group;
+    const secondaryGroup = acc.customer.customerGroups?.[0]?.group;
+    const group = primaryGroup || secondaryGroup;
+    const groupIds = [
+      acc.customer.groupId,
+      acc.customer.group?.id,
+      ...(acc.customer.customerGroups?.map((cg) => cg.group?.id || cg.groupId) || []),
+    ].filter(Boolean) as string[];
+
+    const groupMeetingDays = Array.from(
+      new Set(
+        [
+          primaryGroup?.meetingDay,
+          ...(acc.customer.customerGroups?.map((cg) => cg.group?.meetingDay) || []),
+        ]
+          .filter((d): d is string => Boolean(d && d.trim()))
+          .map((d) => d.trim().toUpperCase())
+      )
+    );
 
     return {
       id: acc.id,
@@ -101,9 +122,12 @@ export default async function CollectionsPage() {
         fullName: acc.customer.fullName,
         guardianName: acc.customer.guardianName,
         phone: acc.customer.phone,
-        groupId: group?.id || null,
-        groupName: group?.name || "Independent",
+        groupId: group?.id || acc.customer.groupId || null,
+        groupName: group?.name || "Assigned Group",
         groupCode: group?.code || null,
+        groupMeetingDay: group?.meetingDay ? group.meetingDay.toUpperCase() : null,
+        groupMeetingDays,
+        groupIds,
       },
       scheme: {
         id: acc.scheme.id,
@@ -135,9 +159,12 @@ export default async function CollectionsPage() {
     helpline: "+91 98765 43210",
   };
 
+  const initialBusinessDate = getTodayBusinessDate();
+
   return (
     <CollectionsClient
       currentUserId={user.userId}
+      initialBusinessDate={initialBusinessDate}
       receipts={serializedReceipts}
       overdueData={serializedOverdue}
       dailyLoans={dailyLoans}

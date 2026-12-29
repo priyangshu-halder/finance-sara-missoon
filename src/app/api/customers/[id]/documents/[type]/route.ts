@@ -74,6 +74,42 @@ export async function GET(
 
     const field = DOC_FIELD_MAP[normalizedType];
     if (!field) {
+      // Fall back to checking CustomerDocument table by document id or documentType
+      const otherDoc = await prisma.customerDocument.findFirst({
+        where: {
+          customerId: params.id,
+          organizationId: user.organizationId,
+          OR: [
+            { id: params.type },
+            { documentType: params.type.toUpperCase().replace(/-/g, "_") },
+          ],
+        },
+        include: {
+          customer: {
+            select: { customerCode: true, organizationId: true },
+          },
+        },
+      });
+
+      if (otherDoc && otherDoc.customer.organizationId === user.organizationId) {
+        const buffer = await readStoredFile(otherDoc.storagePath);
+        const isDownload = req.nextUrl.searchParams.get("download") === "true";
+        const filename = otherDoc.fileName || `${otherDoc.customer.customerCode}_${otherDoc.documentType}`;
+
+        return new NextResponse(new Uint8Array(buffer), {
+          status: 200,
+          headers: {
+            "Content-Type": otherDoc.mimeType || "application/octet-stream",
+            "Content-Length": buffer.length.toString(),
+            "Cache-Control": "private, no-cache, no-store, must-revalidate",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": isDownload
+              ? `attachment; filename="${filename}"`
+              : `inline; filename="${filename}"`,
+          },
+        });
+      }
+
       return NextResponse.json(
         { error: { code: "NOT_FOUND", message: `Unknown document type: ${params.type}` } },
         { status: 404 }

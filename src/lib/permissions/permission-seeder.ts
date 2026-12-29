@@ -89,23 +89,160 @@ export async function seedPermissionsAndProfiles(organizationId?: string) {
       }
     }
 
-    // Ensure standard operational staff role LOAN_OFFICER exists
-    await prisma.role.upsert({
-      where: {
-        organizationId_code: {
-          organizationId: org.id,
-          code: "LOAN_OFFICER",
+    // Helper to link a list of permission codes to a role (idempotent)
+    const linkRolePermissions = async (roleId: string, permissionCodes: string[]) => {
+      const uniqueCodes = Array.from(new Set(permissionCodes));
+      for (const pCode of uniqueCodes) {
+        const permId = permMap.get(pCode);
+        if (permId) {
+          await prisma.rolePermission.upsert({
+            where: {
+              roleId_permissionId: {
+                roleId,
+                permissionId: permId,
+              },
+            },
+            update: {},
+            create: {
+              roleId,
+              permissionId: permId,
+            },
+          });
+        }
+      }
+    };
+
+    // Base neutral/view permissions so makers and checkers can open records, KYC dossiers, and loans
+    const allNeutralViewPermissions = SYSTEM_PERMISSIONS.filter(
+      (p) => p.makerCheckerRole === "NEUTRAL" && !p.isAdministrative
+    ).map((p) => p.code);
+
+    const allMakerPermissions = SYSTEM_PERMISSIONS.filter(
+      (p) => p.makerCheckerRole === "MAKER" && !p.isAdministrative
+    ).map((p) => p.code);
+
+    const allCheckerOperationalPermissions = SYSTEM_PERMISSIONS.filter(
+      (p) =>
+        p.makerCheckerRole === "CHECKER" &&
+        !p.isAdministrative &&
+        p.code !== "accounting.period.close"
+    ).map((p) => p.code);
+
+    // Operational role definitions seeded as selectable Roles on staff creation
+    const operationalRoleDefs: Array<{
+      code: string;
+      name: string;
+      description: string;
+      permissions: string[];
+    }> = [
+      {
+        code: "MAKER",
+        name: "Maker",
+        description:
+          "Prepares and submits customers, KYC uploads, loan applications, collections, savings, and expenses (includes required View permissions).",
+        permissions: [...allNeutralViewPermissions, ...allMakerPermissions],
+      },
+      {
+        code: "CHECKER",
+        name: "Checker",
+        description:
+          "Independently reviews, verifies, approves, and posts operational items under maker-checker separation (includes required View permissions).",
+        permissions: [...allNeutralViewPermissions, ...allCheckerOperationalPermissions],
+      },
+      {
+        code: "BRANCH_MANAGER",
+        name: "Branch Manager",
+        description:
+          "Supervises branch operations, reviews loan proposals, approves disbursements and expenses, and views reports.",
+        permissions: [
+          ...allNeutralViewPermissions,
+          "customer.kyc.verify",
+          "customer.kyc.reject",
+          "customer.approve",
+          "loan.application.verify",
+          "loan.application.approve",
+          "loan.disbursement.approve",
+          "loan.disbursement.post",
+          "loan.account.close",
+          "collection.record.verify",
+          "collection.record.approve",
+          "collection.receipt.reverse",
+          "savings.transaction.verify",
+          "savings.withdrawal.approve",
+          "expense.approve",
+          "expense.payment.record",
+          "deposit.interest.post",
+          "report.export",
+          "document.download",
+        ],
+      },
+      {
+        code: "ACCOUNTANT",
+        name: "Accountant",
+        description:
+          "Reviews general ledger, cashbook, daybook, daily sheet, expenses, and financial reconciliation reports.",
+        permissions: [
+          ...allNeutralViewPermissions,
+          "accounting.ledger.read",
+          "accounting.period.close",
+          "expense.approve",
+          "expense.payment.record",
+          "report.export",
+          "document.download",
+        ],
+      },
+      {
+        code: "CASHIER",
+        name: "Cashier",
+        description:
+          "Receives and posts collections, savings deposits, and approved expense payments.",
+        permissions: [
+          "customer.list.view",
+          "customer.detail.view",
+          "loan.account.read",
+          "collection.record.view",
+          "collection.receipt.create",
+          "collection.sheet.manage",
+          "savings.account.view",
+          "savings.deposit.create",
+          "savings.withdrawal.create",
+          "expense.view",
+          "expense.payment.record",
+          "accounting.ledger.read",
+          "document.print",
+        ],
+      },
+      ...REUSABLE_PERMISSION_PROFILES.map((p) => ({
+        code: p.code,
+        name: p.name,
+        description: p.description,
+        permissions: p.permissions,
+      })),
+    ];
+
+    for (const roleDef of operationalRoleDefs) {
+      const role = await prisma.role.upsert({
+        where: {
+          organizationId_code: {
+            organizationId: org.id,
+            code: roleDef.code,
+          },
         },
-      },
-      update: {},
-      create: {
-        organizationId: org.id,
-        code: "LOAN_OFFICER",
-        name: "Loan Officer",
-        description: "Operational field staff without administrative access",
-        isSystem: false,
-      },
-    });
+        update: {
+          name: roleDef.name,
+          description: roleDef.description,
+        },
+        create: {
+          organizationId: org.id,
+          code: roleDef.code,
+          name: roleDef.name,
+          description: roleDef.description,
+          isSystem: false,
+        },
+      });
+
+      await linkRolePermissions(role.id, roleDef.permissions);
+    }
 
     // 3. Upsert Reusable Permission Profiles
     for (const profileDef of REUSABLE_PERMISSION_PROFILES) {

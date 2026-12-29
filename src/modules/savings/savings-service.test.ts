@@ -267,4 +267,90 @@ describe("Savings accounts and transactions", () => {
     const finalAccount = await prisma.savingsAccount.findUnique({ where: { id: concAccount.id } });
     expect(finalAccount?.balance).toBe("1000.0000");
   });
+
+  it("opens a savings account with multiple document attachments (max 400KB per document)", async () => {
+    const doc1 = {
+      fileName: "savings_mandate.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.4 savings account mandate agreement"),
+    };
+    const doc2 = {
+      fileName: "member_id_proof.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("fake-png-binary-under-400kb"),
+    };
+
+    const accountWithDocs = await openSavingsAccount(
+      adminUser,
+      {
+        organizationId: adminUser.organizationId,
+        customerId,
+        accountNumber: `SV-DOC-${Date.now().toString().slice(-8)}`,
+        productName: "General Savings with Docs",
+        minBalance: "100.0000",
+        interestRate: "4.0000",
+        status: "ACTIVE",
+      },
+      [doc1, doc2]
+    );
+
+    expect(accountWithDocs.documents).toBeDefined();
+    expect(accountWithDocs.documents?.length).toBe(2);
+
+    const dbDocs = await prisma.savingsAccountDocument.findMany({
+      where: { accountId: accountWithDocs.id },
+    });
+    expect(dbDocs.length).toBe(2);
+    expect(dbDocs.map((d) => d.fileName)).toContain("savings_mandate.pdf");
+    expect(dbDocs.map((d) => d.fileName)).toContain("member_id_proof.png");
+  });
+
+  it("rejects savings account document upload when file size exceeds 400KB", async () => {
+    const oversizedBuffer = Buffer.alloc(401 * 1024, "B"); // 401 KB > 400 KB limit
+    const oversizedDoc = {
+      fileName: "oversized_savings_form.pdf",
+      mimeType: "application/pdf",
+      buffer: oversizedBuffer,
+    };
+
+    await expect(
+      openSavingsAccount(
+        adminUser,
+        {
+          organizationId: adminUser.organizationId,
+          customerId,
+          accountNumber: `SV-FAIL-${Date.now().toString().slice(-8)}`,
+          productName: "Oversized Test Savings",
+          minBalance: "100.0000",
+          interestRate: "4.0000",
+          status: "ACTIVE",
+        },
+        [oversizedDoc]
+      )
+    ).rejects.toThrow(ValidationError);
+  });
+
+  it("rejects savings account document upload when format is unsupported", async () => {
+    const invalidDoc = {
+      fileName: "virus.bat",
+      mimeType: "application/x-bat",
+      buffer: Buffer.from("echo off"),
+    };
+
+    await expect(
+      openSavingsAccount(
+        adminUser,
+        {
+          organizationId: adminUser.organizationId,
+          customerId,
+          accountNumber: `SV-FAIL2-${Date.now().toString().slice(-8)}`,
+          productName: "Unsupported Test Savings",
+          minBalance: "100.0000",
+          interestRate: "4.0000",
+          status: "ACTIVE",
+        },
+        [invalidDoc]
+      )
+    ).rejects.toThrow(ValidationError);
+  });
 });

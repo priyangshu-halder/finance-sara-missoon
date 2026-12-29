@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard";
 import { postJournalEntry } from "@/modules/accounting/posting-service";
 import { AppError } from "@/lib/errors/app-error";
 
@@ -9,6 +9,8 @@ export async function POST(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: { code: "UNAUTHORIZED", message: "Authentication required" } }, { status: 401 });
     }
+
+    requirePermission(user, "accounting.period.close");
 
     const body = await req.json();
     const idempotencyKey = req.headers.get("x-idempotency-key") || body.idempotencyKey || undefined;

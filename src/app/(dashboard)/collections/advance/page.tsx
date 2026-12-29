@@ -18,6 +18,7 @@ export default async function AdvanceCollectionPage() {
       include: {
         customer: {
           include: {
+            group: true,
             customerGroups: {
               include: {
                 group: true,
@@ -75,7 +76,14 @@ export default async function AdvanceCollectionPage() {
     const remainingDue = inst
       ? (Number(inst.totalDue) - Number(inst.totalPaid)).toFixed(2)
       : parseFloat(acc.principalOutstanding.toString()).toFixed(2);
-    const group = acc.customer.customerGroups[0]?.group;
+    const primaryGroup = acc.customer.group;
+    const secondaryGroup = acc.customer.customerGroups?.[0]?.group;
+    const group = primaryGroup || secondaryGroup;
+    const groupIds = [
+      acc.customer.groupId,
+      acc.customer.group?.id,
+      ...(acc.customer.customerGroups?.map((cg) => cg.group?.id || cg.groupId) || []),
+    ].filter(Boolean) as string[];
 
     return {
       id: acc.id,
@@ -87,8 +95,9 @@ export default async function AdvanceCollectionPage() {
         fullName: acc.customer.fullName,
         guardianName: acc.customer.guardianName,
         phone: acc.customer.phone,
-        groupId: group?.id || null,
-        groupName: group?.name || "Independent",
+        groupId: group?.id || acc.customer.groupId || null,
+        groupName: group?.name || "Assigned Group",
+        groupIds,
       },
       scheme: {
         id: acc.scheme.id,

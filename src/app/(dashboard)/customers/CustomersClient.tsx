@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { DocumentUploader } from "@/components/ui/DocumentUploader";
 
 export interface CustomerGroupAffiliation {
   id: string;
@@ -97,6 +98,7 @@ export interface CustomerItem {
     code: string;
     name: string;
   } | null;
+  groupId?: string | null;
   group?: {
     id: string;
     code: string;
@@ -124,6 +126,12 @@ export interface CustomerItem {
 }
 
 export interface BranchOption {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface GroupOption {
   id: string;
   code: string;
   name: string;
@@ -160,6 +168,8 @@ export interface CustomerKPIs {
 interface CustomersClientProps {
   initialCustomers: CustomerItem[];
   branches: BranchOption[];
+  groups?: GroupOption[];
+  initialGroupId?: string;
   loanSchemes: LoanSchemeOption[];
   kpis: CustomerKPIs;
   currentUserId?: string;
@@ -198,6 +208,8 @@ function formatAadhaar(num: string | null | undefined): string {
 export default function CustomersClient({
   initialCustomers,
   branches,
+  groups = [],
+  initialGroupId,
   loanSchemes,
   kpis,
   currentUserName = "Maker Officer",
@@ -205,10 +217,33 @@ export default function CustomersClient({
   const router = useRouter();
   const [, startTransition] = useTransition();
 
-  // Filter States
+  // Filter States: Only Filtered by Group-wise, and by Search as it is
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedKycStatus, setSelectedKycStatus] = useState("ALL");
+  const [selectedGroupId, setSelectedGroupId] = useState(initialGroupId || "ALL");
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+
+  // Compile list of available groups from props and customer data
+  const availableGroups = React.useMemo(() => {
+    const map = new Map<string, GroupOption>();
+    if (groups) {
+      for (const g of groups) {
+        if (g?.id) map.set(g.id, { id: g.id, code: g.code, name: g.name });
+      }
+    }
+    for (const c of initialCustomers) {
+      if (c.group?.id) {
+        map.set(c.group.id, { id: c.group.id, code: c.group.code, name: c.group.name });
+      }
+      if (c.customerGroups) {
+        for (const cg of c.customerGroups) {
+          if (cg.group?.id) {
+            map.set(cg.group.id, { id: cg.group.id, code: cg.group.code, name: cg.group.name });
+          }
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [groups, initialCustomers]);
 
   // Local state for customers to reflect immediate updates (like quick verification)
   const [customersList, setCustomersList] = useState<CustomerItem[]>(initialCustomers);
@@ -232,6 +267,7 @@ export default function CustomersClient({
     principal: string;
     status: string;
   } | null>(null);
+  const [makerLoanFiles, setMakerLoanFiles] = useState<File[]>([]);
 
   // Quick KYC verification state
   const [verifyAadhaarInput, setVerifyAadhaarInput] = useState("");
@@ -311,18 +347,21 @@ export default function CustomersClient({
     setIsSubmittingLoan(true);
 
     try {
+      const formData = new FormData();
+      formData.append("customerId", loanModalCustomer.id);
+      formData.append("schemeId", selectedSchemeId);
+      formData.append("requestedPrincipal", principalNum.toFixed(4));
+      formData.append("requestedTermMonths", termNum.toString());
+      formData.append("totalRepaymentAmount", totalRepayNum.toFixed(4));
+      formData.append("purpose", loanPurpose.trim());
+      formData.append("status", status);
+      for (const f of makerLoanFiles) {
+        formData.append("documents", f);
+      }
+
       const res = await fetch("/api/loans/applications", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerId: loanModalCustomer.id,
-          schemeId: selectedSchemeId,
-          requestedPrincipal: principalNum.toFixed(4),
-          requestedTermMonths: termNum,
-          totalRepaymentAmount: totalRepayNum.toFixed(4),
-          purpose: loanPurpose.trim(),
-          status,
-        }),
+        body: formData,
       });
 
       const data = await res.json();
@@ -335,6 +374,7 @@ export default function CustomersClient({
         principal: principalNum.toLocaleString("en-IN"),
         status,
       });
+      setMakerLoanFiles([]);
 
       startTransition(() => {
         router.refresh();
@@ -465,9 +505,9 @@ export default function CustomersClient({
     }
   };
 
-  // Filter logic
+  // Filter logic: customers can be only filtered by group wise, and by search as it is
   const filteredCustomers = customersList.filter((c) => {
-    // Search
+    // Search as it is
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase().trim();
       const matchName = c.fullName.toLowerCase().includes(q);
@@ -481,12 +521,13 @@ export default function CustomersClient({
       }
     }
 
-    // KYC Status
-    if (selectedKycStatus === "VERIFIED" && !c.aadhaarNumber) {
-      return false;
-    }
-    if (selectedKycStatus === "PENDING" && c.aadhaarNumber) {
-      return false;
+    // Group-wise filter only
+    if (selectedGroupId && selectedGroupId !== "ALL") {
+      const matchPrimary = c.groupId === selectedGroupId || c.group?.id === selectedGroupId;
+      const matchSecondary = c.customerGroups?.some((cg) => cg.group?.id === selectedGroupId);
+      if (!matchPrimary && !matchSecondary) {
+        return false;
+      }
     }
 
     return true;
@@ -632,7 +673,7 @@ export default function CustomersClient({
         </div>
       </div>
 
-      {/* Control Bar Exactly Matching Screenshot */}
+      {/* Control Bar */}
       <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[300px]">
           {/* Blue Filter Customers Button */}
@@ -645,7 +686,7 @@ export default function CustomersClient({
             FILTER CUSTOMERS
           </Button>
 
-          {/* Search Aadhaar, Phone, Name */}
+          {/* Search Aadhaar, Phone, Name (As It Is) */}
           <div className="relative flex-1 min-w-[240px] max-w-md">
             <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-400" />
             <input
@@ -665,16 +706,41 @@ export default function CustomersClient({
             )}
           </div>
 
-          {/* Filter Button */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowAdvancedFilters(!showAdvancedFilters)}
-            className="text-xs font-bold text-slate-700 uppercase flex items-center gap-1 px-3 py-1.5 border-slate-300 hover:bg-slate-50 shrink-0"
-          >
-            <Filter className="h-3.5 w-3.5 text-slate-600" />
-            FILTER
-          </Button>
+          {/* Group-wise Selector Dropdown */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="relative">
+              <Users className="h-3.5 w-3.5 absolute left-2.5 top-2.5 text-slate-500 pointer-events-none" />
+              <select
+                value={selectedGroupId}
+                onChange={(e) => setSelectedGroupId(e.target.value)}
+                className="pl-8 pr-7 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 uppercase cursor-pointer"
+                aria-label="Filter by group"
+              >
+                <option value="ALL">ALL GROUPS</option>
+                {availableGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Reset Filters Button */}
+          {(selectedGroupId !== "ALL" || searchTerm) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSelectedGroupId("ALL");
+                setSearchTerm("");
+              }}
+              className="text-xs font-bold text-slate-600 hover:text-slate-900 uppercase flex items-center gap-1 px-3 py-1.5 border-slate-300 hover:bg-slate-100 shrink-0"
+            >
+              <X className="h-3.5 w-3.5 text-slate-500" />
+              RESET
+            </Button>
+          )}
         </div>
 
         {/* Action Buttons: Add & Excel */}
@@ -700,17 +766,17 @@ export default function CustomersClient({
         </div>
       </div>
 
-      {/* Expandable Advanced Filters */}
+      {/* Expandable Group Filter Panel */}
       {showAdvancedFilters && (
         <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs space-y-3">
           <div className="flex items-center justify-between">
             <span className="font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-              <Filter className="h-3.5 w-3.5 text-blue-600" /> Advanced Borrower Query Filter
+              <Users className="h-3.5 w-3.5 text-blue-600" /> Filter Customers by Group
             </span>
             <button
               onClick={() => {
                 setSearchTerm("");
-                setSelectedKycStatus("ALL");
+                setSelectedGroupId("ALL");
               }}
               className="text-blue-600 hover:text-blue-800 font-semibold"
             >
@@ -720,16 +786,19 @@ export default function CustomersClient({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
-                KYC Verification Status
+                Solidarity Group / Center
               </label>
               <select
-                value={selectedKycStatus}
-                onChange={(e) => setSelectedKycStatus(e.target.value)}
+                value={selectedGroupId}
+                onChange={(e) => setSelectedGroupId(e.target.value)}
                 className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium"
               >
-                <option value="ALL">All KYC Statuses</option>
-                <option value="VERIFIED">KYC Verified Only</option>
-                <option value="PENDING">Pending KYC Only</option>
+                <option value="ALL">All Groups / Centers</option>
+                {availableGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.code})
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -800,8 +869,8 @@ export default function CustomersClient({
                   const branchName = cust.branch?.name ? cust.branch.name.toUpperCase() : "KOLKATA HEAD OFFICE";
 
                   // Group/Center display
-                  const groupNames = cust.customerGroups.map((g) => g.group.name.toUpperCase()).join(" • ");
-                  const centerGroupDisplay = groupNames || "BIDHANNAGAR MAHILA CENTER";
+                  const groupNames = cust.customerGroups?.map((g) => g.group?.name?.toUpperCase()).filter(Boolean).join(" • ");
+                  const centerGroupDisplay = groupNames || (cust.group?.name ? cust.group.name.toUpperCase() : "GENERAL / UNASSIGNED");
 
                   return (
                     <tr key={cust.id} className="hover:bg-slate-50/80 transition-colors">
@@ -1306,14 +1375,24 @@ export default function CustomersClient({
 
                       <div className="mt-2.5 flex items-center gap-2">
                         {appFormDoc && (
-                          <a
-                            href={`/api/customers/${docsModalCustomer.id}/documents/application-form?download=true`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="flex-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold text-[11px] py-1 px-2 rounded flex items-center justify-center gap-1"
-                          >
-                            <Download className="h-3 w-3" /> Download
-                          </a>
+                          <>
+                            <a
+                              href={`/api/customers/${docsModalCustomer.id}/documents/application-form`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex-1 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-semibold text-[11px] py-1 px-2 rounded flex items-center justify-center gap-1"
+                            >
+                              <Eye className="h-3 w-3" /> View
+                            </a>
+                            <a
+                              href={`/api/customers/${docsModalCustomer.id}/documents/application-form?download=true`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold text-[11px] py-1 px-2 rounded flex items-center justify-center gap-1"
+                            >
+                              <Download className="h-3 w-3" /> Save
+                            </a>
+                          </>
                         )}
                         <label className="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-semibold text-[11px] py-1 px-2 rounded flex items-center justify-center gap-1 cursor-pointer">
                           <Upload className="h-3 w-3" />
@@ -1448,6 +1527,16 @@ export default function CustomersClient({
 
             {/* Modal Footer */}
             <div className="flex items-center justify-end gap-2 border-t pt-4">
+              <Link href={`/customers/${docsModalCustomer.id}`}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-xs text-blue-700 border-blue-200 hover:bg-blue-50 font-semibold"
+                >
+                  <Eye className="h-3.5 w-3.5 mr-1" />
+                  Full KYC Profile &amp; All Docs
+                </Button>
+              </Link>
               <Link href={`/customers/${docsModalCustomer.id}/edit`}>
                 <Button
                   variant="outline"
@@ -1533,7 +1622,10 @@ export default function CustomersClient({
               </div>
 
               <button
-                onClick={() => setLoanModalCustomer(null)}
+                onClick={() => {
+                  setLoanModalCustomer(null);
+                  setMakerLoanFiles([]);
+                }}
                 className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
               >
                 <X className="h-5 w-5" />
@@ -1731,13 +1823,26 @@ export default function CustomersClient({
                   </div>
                 </div>
 
+                {/* Document Attachments */}
+                <div className="pt-2 border-t border-slate-200">
+                  <DocumentUploader
+                    files={makerLoanFiles}
+                    onChange={setMakerLoanFiles}
+                    label="Attach Application & Supporting Documents"
+                    helperText="Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 400kb per document."
+                  />
+                </div>
+
                 {/* Actions */}
                 <div className="pt-2 flex items-center justify-end gap-2 border-t">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setLoanModalCustomer(null)}
+                    onClick={() => {
+                      setLoanModalCustomer(null);
+                      setMakerLoanFiles([]);
+                    }}
                     className="text-xs"
                   >
                     Cancel

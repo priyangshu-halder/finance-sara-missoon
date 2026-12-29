@@ -19,6 +19,7 @@ export default function NewLoanSchemePage() {
     name: "",
     loanAmount: "50000",
     repaymentPeriod: "12",
+    repaymentFrequency: "MONTHLY" as "MONTHLY" | "WEEKLY",
     totalRepaymentAmount: "54000",
     termsAndConditions: "",
   });
@@ -36,9 +37,16 @@ export default function NewLoanSchemePage() {
     !isNaN(totalRepayNum) &&
     totalRepayNum >= principalNum;
 
-  const indicativeMonthlyInstallment =
-    hasValidFinancials && periodNum > 0
-      ? (totalRepayNum / periodNum).toLocaleString("en-IN", {
+  const totalInstallments =
+    periodNum >= 1
+      ? formData.repaymentFrequency === "WEEKLY"
+        ? Math.max(1, Math.round((periodNum * 52) / 12))
+        : periodNum
+      : 0;
+
+  const indicativeInstallment =
+    hasValidFinancials && totalInstallments > 0
+      ? (totalRepayNum / totalInstallments).toLocaleString("en-IN", {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })
@@ -90,6 +98,7 @@ export default function NewLoanSchemePage() {
           name: formData.name.trim(),
           loanAmount: String(principalNum),
           repaymentPeriod: periodNum,
+          repaymentFrequency: formData.repaymentFrequency,
           totalRepaymentAmount: String(totalRepayNum),
           termsAndConditions: formData.termsAndConditions.trim() || undefined,
         }),
@@ -170,7 +179,7 @@ export default function NewLoanSchemePage() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Field 3: Loan Amount (Principal) */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">Loan Amount (₹) *</label>
@@ -186,22 +195,7 @@ export default function NewLoanSchemePage() {
                 <p className="text-[11px] text-slate-500">Amount disbursed to customer</p>
               </div>
 
-              {/* Field 4: Repayment Period (Months) */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700">Repayment Period (Months) *</label>
-                <Input
-                  required
-                  type="number"
-                  min="1"
-                  max="600"
-                  value={formData.repaymentPeriod}
-                  onChange={(e) => setFormData({ ...formData, repaymentPeriod: e.target.value })}
-                  placeholder="e.g. 12"
-                />
-                <p className="text-[11px] text-slate-500">Duration in months</p>
-              </div>
-
-              {/* Field 5: Total Repayment Amount */}
+              {/* Field 4: Total Repayment Amount */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">Total Repayment Amount (₹) *</label>
                 <Input
@@ -214,6 +208,45 @@ export default function NewLoanSchemePage() {
                   placeholder="e.g. 54000"
                 />
                 <p className="text-[11px] text-slate-500">Final contractual obligation</p>
+              </div>
+
+              {/* Field 5: Repayment Frequency (Monthly / Weekly) */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">Repayment Frequency *</label>
+                <select
+                  required
+                  value={formData.repaymentFrequency}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      repaymentFrequency: e.target.value as "MONTHLY" | "WEEKLY",
+                    })
+                  }
+                  className="w-full h-10 px-3 py-2 text-sm text-slate-900 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="MONTHLY">Monthly</option>
+                  <option value="WEEKLY">Weekly</option>
+                </select>
+                <p className="text-[11px] text-slate-500">Choose monthly or weekly installments</p>
+              </div>
+
+              {/* Field 6: Repayment Period (Months) */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">Repayment Period (Months) *</label>
+                <Input
+                  required
+                  type="number"
+                  min="1"
+                  max="600"
+                  value={formData.repaymentPeriod}
+                  onChange={(e) => setFormData({ ...formData, repaymentPeriod: e.target.value })}
+                  placeholder="e.g. 12"
+                />
+                <p className="text-[11px] text-slate-500">
+                  {formData.repaymentFrequency === "WEEKLY" && periodNum >= 1
+                    ? `Duration in months (≈ ${totalInstallments} weekly installments)`
+                    : "Duration in months"}
+                </p>
               </div>
             </div>
 
@@ -238,18 +271,26 @@ export default function NewLoanSchemePage() {
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Repayment Period</span>
-                    <span className="font-semibold text-slate-900">{periodNum} Months</span>
+                    <span className="text-slate-500 block text-[11px]">Repayment Schedule</span>
+                    <span className="font-semibold text-slate-900">
+                      {formData.repaymentFrequency === "WEEKLY"
+                        ? `${totalInstallments} Weeks (${periodNum} Mo)`
+                        : `${periodNum} Months`}
+                    </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Indicative Monthly Installment</span>
-                    <span className="font-bold text-blue-800">₹{indicativeMonthlyInstallment}</span>
+                    <span className="text-slate-500 block text-[11px]">
+                      {formData.repaymentFrequency === "WEEKLY"
+                        ? "Indicative Weekly Installment"
+                        : "Indicative Monthly Installment"}
+                    </span>
+                    <span className="font-bold text-blue-800">₹{indicativeInstallment}</span>
                   </div>
                 </div>
                 <div className="flex items-start gap-1.5 text-[11px] text-blue-800/80 pt-1 border-t border-blue-100">
                   <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span>
-                    Indicative monthly installment is calculated evenly across the schedule. This is an operational schedule calculation, not an interest formula calculation.
+                    Indicative {formData.repaymentFrequency === "WEEKLY" ? "weekly" : "monthly"} installment is calculated evenly across the schedule. This is an operational schedule calculation, not an interest formula calculation.
                   </span>
                 </div>
               </div>

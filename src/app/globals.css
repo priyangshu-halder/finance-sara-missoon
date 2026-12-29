@@ -94,8 +94,20 @@ body {
   #printable-thermal-receipt,
   #printable-thermal-receipt *,
   #printable-collection-sheet,
-  #printable-collection-sheet * {
+  #printable-collection-sheet *,
+  #printable-fd-certificate,
+  #printable-fd-certificate * {
     visibility: visible;
+  }
+  #printable-fd-certificate {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 24px !important;
+    background: white !important;
+    color: black !important;
   }
   #printable-thermal-receipt {
     position: absolute;

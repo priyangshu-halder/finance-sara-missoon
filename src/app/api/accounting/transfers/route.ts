@@ -20,6 +20,7 @@ export async function POST(req: NextRequest) {
       toCashAccountId: body.toCashAccountId,
       amount: body.amount,
       businessDate: body.businessDate || getTodayBusinessDate(),
+      reference: body.reference,
       description: body.description,
       idempotencyKey,
     });

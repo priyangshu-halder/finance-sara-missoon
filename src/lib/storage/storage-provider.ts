@@ -55,6 +55,58 @@ export const ALLOWED_EXPENSE_ATTACHMENT_EXTENSIONS = [
 
 export const MAX_EXPENSE_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
 
+export const ALLOWED_DOCUMENT_ATTACHMENT_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+  "application/msword", // .doc
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", // .docx
+] as const;
+
+export const ALLOWED_DOCUMENT_ATTACHMENT_EXTENSIONS = [
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".pdf",
+  ".doc",
+  ".docx",
+] as const;
+
+export const MAX_DOCUMENT_ATTACHMENT_SIZE_BYTES = 400 * 1024; // 400KB
+
+/**
+ * Validates document attachment file type, extension, and file size on the server.
+ * Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 400kb per document.
+ */
+export function validateDocumentAttachmentFile(
+  fileName: string,
+  mimeType: string,
+  fileSize: number
+): void {
+  const ext = path.extname(fileName).toLowerCase();
+
+  const isAllowedExt = (ALLOWED_DOCUMENT_ATTACHMENT_EXTENSIONS as readonly string[]).includes(ext);
+  const isAllowedMime = (ALLOWED_DOCUMENT_ATTACHMENT_MIME_TYPES as readonly string[]).includes(mimeType.toLowerCase());
+
+  if (!isAllowedExt || !isAllowedMime) {
+    throw new ValidationError(
+      `Unsupported file format for "${fileName}". Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX.`
+    );
+  }
+
+  if (fileSize > MAX_DOCUMENT_ATTACHMENT_SIZE_BYTES) {
+    throw new ValidationError(
+      `File "${fileName}" (${(fileSize / 1024).toFixed(1)} KB) exceeds the maximum allowed limit of 400KB per document.`
+    );
+  }
+
+  if (fileSize <= 0) {
+    throw new ValidationError(`File "${fileName}" is empty.`);
+  }
+}
+
 /**
  * Validates expense voucher/bill file type, extension, and file size on the server.
  */
@@ -245,6 +297,80 @@ export async function saveExpenseAttachment(
   await provider.save(safeStorageKey, file.buffer);
 
   // Sanitize original file name for storage metadata
+  const sanitizedOriginalName = path.basename(file.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+
+  return {
+    fileName: sanitizedOriginalName,
+    storagePath: safeStorageKey,
+    mimeType: file.mimeType,
+    fileSize: file.buffer.length,
+  };
+}
+
+/**
+ * Generates a safe storage key and stores a loan application document.
+ */
+export async function saveLoanApplicationDocument(
+  organizationId: string,
+  applicationId: string,
+  file: {
+    fileName: string;
+    mimeType: string;
+    buffer: Buffer;
+  }
+): Promise<StoredFileMetadata> {
+  validateDocumentAttachmentFile(file.fileName, file.mimeType, file.buffer.length);
+
+  const rawExt = path.extname(file.fileName).toLowerCase();
+  const safeExt = (ALLOWED_DOCUMENT_ATTACHMENT_EXTENSIONS as readonly string[]).includes(rawExt) ? rawExt : ".bin";
+  const uniqueId = crypto.randomUUID();
+  const safeStorageKey = path.join(
+    organizationId,
+    "loans",
+    applicationId,
+    `doc_${uniqueId}${safeExt}`
+  );
+
+  const provider = getStorageProvider();
+  await provider.save(safeStorageKey, file.buffer);
+
+  const sanitizedOriginalName = path.basename(file.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+
+  return {
+    fileName: sanitizedOriginalName,
+    storagePath: safeStorageKey,
+    mimeType: file.mimeType,
+    fileSize: file.buffer.length,
+  };
+}
+
+/**
+ * Generates a safe storage key and stores a savings account opening document.
+ */
+export async function saveSavingsAccountDocument(
+  organizationId: string,
+  accountId: string,
+  file: {
+    fileName: string;
+    mimeType: string;
+    buffer: Buffer;
+  }
+): Promise<StoredFileMetadata> {
+  validateDocumentAttachmentFile(file.fileName, file.mimeType, file.buffer.length);
+
+  const rawExt = path.extname(file.fileName).toLowerCase();
+  const safeExt = (ALLOWED_DOCUMENT_ATTACHMENT_EXTENSIONS as readonly string[]).includes(rawExt) ? rawExt : ".bin";
+  const uniqueId = crypto.randomUUID();
+  const safeStorageKey = path.join(
+    organizationId,
+    "savings",
+    accountId,
+    `doc_${uniqueId}${safeExt}`
+  );
+
+  const provider = getStorageProvider();
+  await provider.save(safeStorageKey, file.buffer);
+
   const sanitizedOriginalName = path.basename(file.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
 
   return {

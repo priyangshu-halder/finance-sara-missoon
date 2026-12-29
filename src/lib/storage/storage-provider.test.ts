@@ -7,6 +7,10 @@ import {
   saveCustomerApplicationForm,
   validateExpenseAttachmentFile,
   saveExpenseAttachment,
+  validateDocumentAttachmentFile,
+  saveLoanApplicationDocument,
+  saveSavingsAccountDocument,
+  MAX_DOCUMENT_ATTACHMENT_SIZE_BYTES,
   ALLOWED_APPLICATION_FORM_MIME_TYPES,
   ALLOWED_APPLICATION_FORM_EXTENSIONS,
   MAX_APPLICATION_FORM_SIZE_BYTES,
@@ -153,6 +157,55 @@ describe("Storage Provider & Document Validation", () => {
       await expect(provider.save(traversalKey, buffer)).rejects.toThrow(
         /directory traversal detected/
       );
+    });
+  });
+
+  describe("validateDocumentAttachmentFile (Loan & Savings Documents)", () => {
+    it("accepts valid Images (JPG, PNG, WEBP), PDF, DOC, DOCX within 400KB limit", () => {
+      expect(() =>
+        validateDocumentAttachmentFile("borrower_photo.jpg", "image/jpeg", 200 * 1024)
+      ).not.toThrow();
+      expect(() =>
+        validateDocumentAttachmentFile("mandate.png", "image/png", 350 * 1024)
+      ).not.toThrow();
+      expect(() =>
+        validateDocumentAttachmentFile("photo.webp", "image/webp", 150 * 1024)
+      ).not.toThrow();
+      expect(() =>
+        validateDocumentAttachmentFile("app_form.pdf", "application/pdf", 399 * 1024)
+      ).not.toThrow();
+      expect(() =>
+        validateDocumentAttachmentFile("terms.doc", "application/msword", 100 * 1024)
+      ).not.toThrow();
+      expect(() =>
+        validateDocumentAttachmentFile(
+          "agreement.docx",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          250 * 1024
+        )
+      ).not.toThrow();
+    });
+
+    it("rejects files exceeding 400KB limit", () => {
+      const oversizedBytes = MAX_DOCUMENT_ATTACHMENT_SIZE_BYTES + 1; // 409601 bytes
+      expect(() =>
+        validateDocumentAttachmentFile("large_doc.pdf", "application/pdf", oversizedBytes)
+      ).toThrow(/exceeds the maximum allowed limit of 400KB/);
+    });
+
+    it("rejects unsupported extensions", () => {
+      expect(() =>
+        validateDocumentAttachmentFile("script.sh", "application/x-sh", 1024)
+      ).toThrow(/Unsupported file format/);
+      expect(() =>
+        validateDocumentAttachmentFile("archive.zip", "application/zip", 1024)
+      ).toThrow(/Unsupported file format/);
+    });
+
+    it("rejects empty files (0 bytes)", () => {
+      expect(() =>
+        validateDocumentAttachmentFile("empty.pdf", "application/pdf", 0)
+      ).toThrow(/is empty/);
     });
   });
 });

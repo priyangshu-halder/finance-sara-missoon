@@ -60,6 +60,7 @@ export interface DueLoanItem {
     phone: string;
     groupId: string | null;
     groupName: string;
+    groupIds?: string[];
   };
   scheme: {
     id: string;
@@ -154,7 +155,10 @@ export function DueCollectionClient({
       matchesAging = dpd > 60;
     }
 
-    const matchesGroup = selectedGroupId === "ALL" || l.customer.groupId === selectedGroupId;
+    const matchesGroup =
+      selectedGroupId === "ALL" ||
+      l.customer.groupId === selectedGroupId ||
+      l.customer.groupIds?.includes(selectedGroupId);
     const term = searchQuery.toLowerCase().trim();
     const matchesSearch =
       !term ||

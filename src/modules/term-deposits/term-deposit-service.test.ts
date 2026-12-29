@@ -299,4 +299,85 @@ describe("Term deposits", () => {
       })
     ).rejects.toThrow(ValidationError);
   });
+
+  it("opens an FD with nominee details and settles an RD with maker custom closing amount", async () => {
+    // 1. Open FD with nominee details
+    const fdAcc = await openTermDepositAccount(adminUser, {
+      organizationId: adminUser.organizationId,
+      customerId,
+      productId: fdProductId,
+      accountNumber: `FD-NOM-${Date.now().toString().slice(-6)}`,
+      principal: "30000.0000",
+      interestRate: "8.5000",
+      projectedMaturityValue: "32550.0000",
+      nomineeName: "Priya Sharma",
+      nomineeRelation: "Spouse",
+      depositDate: "2026-10-01",
+      maturityDate: "2027-10-01",
+      payoutInstruction: "PAYOUT_TO_SAVINGS",
+      status: "ACTIVE",
+    });
+
+    expect(fdAcc.nomineeName).toBe("Priya Sharma");
+    expect(fdAcc.nomineeRelation).toBe("Spouse");
+
+    // 2. Open an RD and close with custom maker maturity amount (e.g. deposited 10000 -> maker closes with 12000)
+    const rdProd = await createDepositProduct(adminUser, {
+      organizationId: adminUser.organizationId,
+      code: `RD-CUST-${Date.now().toString().slice(-6)}`,
+      name: "Custom RD 6M",
+      productType: "RD",
+      interestRate: "7.0000",
+      termMonths: 6,
+      minPrincipal: "500.0000",
+      maxPrincipal: "100000.0000",
+      status: "ACTIVE",
+    });
+
+    const rdAcc = await openTermDepositAccount(adminUser, {
+      organizationId: adminUser.organizationId,
+      customerId,
+      productId: rdProd.id,
+      accountNumber: `RD-CLOSE-${Date.now().toString().slice(-6)}`,
+      principal: "2000.0000",
+      depositDate: "2026-01-01",
+      payoutInstruction: "PAYOUT_TO_SAVINGS",
+      status: "ACTIVE",
+    });
+
+    // Close RD with custom maker amount
+    const closed = await payoutTermDepositMaturity(adminUser, {
+      organizationId: adminUser.organizationId,
+      accountId: rdAcc.id,
+      payoutAmount: "14000.0000",
+      payoutDate: "2026-06-30",
+      savingsAccountId,
+    });
+
+    expect(closed.status).toBe("MATURED");
+    expect(Number(closed.closureAmount)).toBe(14000);
+  });
+
+  it("opens a manual FD with 0% interest rate, arbitrary positive capital, and manual maturity amount", async () => {
+    const manualFd = await openTermDepositAccount(adminUser, {
+      organizationId: adminUser.organizationId,
+      customerId,
+      productId: fdProductId, // product has minPrincipal 5000, maxPrincipal 500000
+      accountNumber: `FD-MAN-${Date.now().toString().slice(-6)}`,
+      principal: "250.0000", // below product minPrincipal, should still be allowed for manual FD
+      termMonths: 18,
+      interestRate: "0.0000",
+      projectedMaturityValue: "400.0000",
+      depositDate: "2026-10-01",
+      maturityDate: "2028-04-01",
+      payoutInstruction: "PAYOUT_TO_SAVINGS",
+      status: "ACTIVE",
+    });
+
+    expect(manualFd.principal).toBe("250.0000");
+    expect(manualFd.interestRate).toBe("0.0000");
+    expect(manualFd.projectedMaturityValue).toBe("400.0000");
+    expect(manualFd.depositDate).toBe("2026-10-01");
+    expect(manualFd.maturityDate).toBe("2028-04-01");
+  });
 });

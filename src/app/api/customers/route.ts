@@ -13,12 +13,13 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || undefined;
     const branchId = searchParams.get("branchId") || undefined;
+    const groupId = searchParams.get("groupId") || undefined;
     const status = searchParams.get("status") || undefined;
     const kycStatus = searchParams.get("kycStatus") || undefined;
     const page = parseInt(searchParams.get("page") || "1", 10);
     const pageSize = parseInt(searchParams.get("pageSize") || "20", 10);
 
-    const result = await getCustomers(user, { search, branchId, status, kycStatus, page, pageSize });
+    const result = await getCustomers(user, { search, branchId, groupId, status, kycStatus, page, pageSize });
     return NextResponse.json(result);
   } catch (err: unknown) {
     return handleApiError(err, "Failed to fetch customers");

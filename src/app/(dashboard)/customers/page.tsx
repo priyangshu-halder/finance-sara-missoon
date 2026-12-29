@@ -4,6 +4,7 @@ import {
   getCustomers,
   getCustomerSummaryKPIs,
   getBranches,
+  getGroups,
 } from "@/modules/customers/customer-service";
 import { getLoanSchemes } from "@/modules/loans/loan-scheme-service";
 import CustomersClient from "./CustomersClient";
@@ -14,6 +15,7 @@ export default async function CustomersPage({
   searchParams?: {
     search?: string;
     branchId?: string;
+    groupId?: string;
     status?: string;
     kycStatus?: string;
   };
@@ -21,11 +23,12 @@ export default async function CustomersPage({
   const user = await getCurrentUser();
   if (!user) return null;
 
-  const [kpis, customersResult, branches, allSchemes] = await Promise.all([
+  const [kpis, customersResult, branches, allSchemes, groups] = await Promise.all([
     getCustomerSummaryKPIs(user),
     getCustomers(user, {
       search: searchParams?.search,
       branchId: searchParams?.branchId,
+      groupId: searchParams?.groupId,
       status: searchParams?.status,
       kycStatus: searchParams?.kycStatus,
       page: 1,
@@ -33,6 +36,7 @@ export default async function CustomersPage({
     }),
     getBranches(user),
     getLoanSchemes(user).catch(() => []),
+    getGroups(user).catch(() => []),
   ]);
 
   const publishedSchemes = allSchemes
@@ -55,12 +59,19 @@ export default async function CustomersPage({
 
   const serializedCustomers = JSON.parse(JSON.stringify(customersResult.items));
   const serializedBranches = JSON.parse(JSON.stringify(branches));
+  const serializedGroups = JSON.parse(JSON.stringify(groups)).map((g: any) => ({
+    id: g.id,
+    code: g.code,
+    name: g.name,
+  }));
   const serializedKpis = JSON.parse(JSON.stringify(kpis));
 
   return (
     <CustomersClient
       initialCustomers={serializedCustomers}
       branches={serializedBranches}
+      groups={serializedGroups}
+      initialGroupId={searchParams?.groupId}
       loanSchemes={publishedSchemes}
       kpis={serializedKpis}
       currentUserId={user.userId}

@@ -55,19 +55,37 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const account = await openTermDepositAccount(user, {
+
+    const sanitizedBody = {
       ...body,
       organizationId: user.organizationId,
-    });
+      nomineeName: body.nomineeName && typeof body.nomineeName === "string" && body.nomineeName.trim() ? body.nomineeName.trim() : undefined,
+      nomineeRelation: body.nomineeRelation && typeof body.nomineeRelation === "string" && body.nomineeRelation.trim() ? body.nomineeRelation.trim() : undefined,
+      cashAccountId: body.cashAccountId && typeof body.cashAccountId === "string" && body.cashAccountId.trim() ? body.cashAccountId.trim() : undefined,
+      depositDate: body.depositDate && typeof body.depositDate === "string" && body.depositDate.trim() ? body.depositDate.trim() : undefined,
+      maturityDate: body.maturityDate && typeof body.maturityDate === "string" && body.maturityDate.trim() ? body.maturityDate.trim() : undefined,
+      interestRate: body.interestRate !== undefined && body.interestRate !== null && String(body.interestRate).trim() ? String(body.interestRate).trim() : undefined,
+      projectedMaturityValue: body.projectedMaturityValue !== undefined && body.projectedMaturityValue !== null && String(body.projectedMaturityValue).trim() ? String(body.projectedMaturityValue).trim() : undefined,
+      termMonths: body.termMonths ? parseInt(String(body.termMonths), 10) : undefined,
+    };
+
+    const account = await openTermDepositAccount(user, sanitizedBody);
 
     return NextResponse.json(account, { status: 201 });
   } catch (err: unknown) {
     if (err instanceof AppError) {
       return NextResponse.json(err.toJSON(), { status: err.statusCode });
     }
+    if (typeof err === "object" && err !== null && "statusCode" in err && "code" in err) {
+      const e = err as { statusCode: number; code: string; message: string; details?: unknown };
+      return NextResponse.json(
+        { error: { code: e.code, message: e.message, details: e.details } },
+        { status: e.statusCode }
+      );
+    }
     console.error("Open term deposit account POST error:", err);
     return NextResponse.json(
-      { error: { code: "INTERNAL_SERVER_ERROR", message: "Failed to open term deposit account" } },
+      { error: { code: "INTERNAL_SERVER_ERROR", message: (err as Error)?.message || "Failed to open term deposit account" } },
       { status: 500 }
     );
   }

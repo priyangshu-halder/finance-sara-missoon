@@ -38,6 +38,7 @@ export function EditLoanSchemeClient({ scheme }: Props) {
     name: scheme.name,
     loanAmount: latestVersion?.principalAmount ?? latestVersion?.minPrincipal ?? "50000",
     repaymentPeriod: String(latestVersion?.termMonths ?? 12),
+    repaymentFrequency: ((latestVersion?.repaymentFrequency || "MONTHLY").toUpperCase() as "MONTHLY" | "WEEKLY" | "QUARTERLY"),
     totalRepaymentAmount: latestVersion?.totalRepaymentAmount ?? latestVersion?.minPrincipal ?? "54000",
     termsAndConditions: latestVersion?.termsAndConditions ?? "",
     status: (scheme.status as "PUBLISHED" | "DRAFT" | "ARCHIVED") ?? "DRAFT",
@@ -55,9 +56,18 @@ export function EditLoanSchemeClient({ scheme }: Props) {
     !isNaN(totalRepayNum) &&
     totalRepayNum >= principalNum;
 
-  const indicativeMonthlyInstallment =
-    hasValidFinancials && periodNum > 0
-      ? (totalRepayNum / periodNum).toLocaleString("en-IN", {
+  const totalInstallments =
+    periodNum >= 1
+      ? formData.repaymentFrequency === "WEEKLY"
+        ? Math.max(1, Math.round((periodNum * 52) / 12))
+        : formData.repaymentFrequency === "QUARTERLY"
+        ? Math.max(1, Math.round(periodNum / 3))
+        : periodNum
+      : 0;
+
+  const indicativeInstallment =
+    hasValidFinancials && totalInstallments > 0
+      ? (totalRepayNum / totalInstallments).toLocaleString("en-IN", {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })
@@ -102,6 +112,7 @@ export function EditLoanSchemeClient({ scheme }: Props) {
           name: formData.name.trim(),
           loanAmount: String(principalNum),
           repaymentPeriod: periodNum,
+          repaymentFrequency: formData.repaymentFrequency,
           totalRepaymentAmount: String(totalRepayNum),
           termsAndConditions: formData.termsAndConditions.trim() || undefined,
           status: formData.status,
@@ -276,7 +287,7 @@ export function EditLoanSchemeClient({ scheme }: Props) {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">Loan Amount (₹) *</label>
                 <Input
@@ -290,18 +301,6 @@ export function EditLoanSchemeClient({ scheme }: Props) {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700">Repayment Period (Months) *</label>
-                <Input
-                  required
-                  type="number"
-                  min="1"
-                  max="600"
-                  value={formData.repaymentPeriod}
-                  onChange={(e) => setFormData({ ...formData, repaymentPeriod: e.target.value })}
-                />
-              </div>
-
-              <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">Total Repayment Amount (₹) *</label>
                 <Input
                   required
@@ -311,6 +310,42 @@ export function EditLoanSchemeClient({ scheme }: Props) {
                   value={formData.totalRepaymentAmount}
                   onChange={(e) => setFormData({ ...formData, totalRepaymentAmount: e.target.value })}
                 />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">Repayment Frequency *</label>
+                <select
+                  required
+                  value={formData.repaymentFrequency}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      repaymentFrequency: e.target.value as "MONTHLY" | "WEEKLY" | "QUARTERLY",
+                    })
+                  }
+                  className="w-full h-10 px-3 py-2 text-sm text-slate-900 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="MONTHLY">Monthly</option>
+                  <option value="WEEKLY">Weekly</option>
+                  {formData.repaymentFrequency === "QUARTERLY" && (
+                    <option value="QUARTERLY">Quarterly (Legacy)</option>
+                  )}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">Repayment Period (Months) *</label>
+                <Input
+                  required
+                  type="number"
+                  min="1"
+                  max="600"
+                  value={formData.repaymentPeriod}
+                  onChange={(e) => setFormData({ ...formData, repaymentPeriod: e.target.value })}
+                />
+                {formData.repaymentFrequency === "WEEKLY" && periodNum >= 1 && (
+                  <p className="text-[11px] text-slate-500">≈ {totalInstallments} weekly installments</p>
+                )}
               </div>
             </div>
 
@@ -335,18 +370,30 @@ export function EditLoanSchemeClient({ scheme }: Props) {
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Repayment Period</span>
-                    <span className="font-semibold text-slate-900">{periodNum} Months</span>
+                    <span className="text-slate-500 block text-[11px]">Repayment Schedule</span>
+                    <span className="font-semibold text-slate-900">
+                      {formData.repaymentFrequency === "WEEKLY"
+                        ? `${totalInstallments} Weeks (${periodNum} Mo)`
+                        : formData.repaymentFrequency === "QUARTERLY"
+                        ? `${totalInstallments} Quarters (${periodNum} Mo)`
+                        : `${periodNum} Months`}
+                    </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Indicative Monthly Installment</span>
-                    <span className="font-bold text-blue-800">₹{indicativeMonthlyInstallment}</span>
+                    <span className="text-slate-500 block text-[11px]">
+                      {formData.repaymentFrequency === "WEEKLY"
+                        ? "Indicative Weekly Installment"
+                        : formData.repaymentFrequency === "QUARTERLY"
+                        ? "Indicative Quarterly Installment"
+                        : "Indicative Monthly Installment"}
+                    </span>
+                    <span className="font-bold text-blue-800">₹{indicativeInstallment}</span>
                   </div>
                 </div>
                 <div className="flex items-start gap-1.5 text-[11px] text-blue-800/80 pt-1 border-t border-blue-100">
                   <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span>
-                    Indicative monthly installment is calculated evenly across the schedule. This is an operational schedule calculation, not an interest formula calculation.
+                    Indicative {formData.repaymentFrequency === "WEEKLY" ? "weekly" : formData.repaymentFrequency === "QUARTERLY" ? "quarterly" : "monthly"} installment is calculated evenly across the schedule. This is an operational schedule calculation, not an interest formula calculation.
                   </span>
                 </div>
               </div>

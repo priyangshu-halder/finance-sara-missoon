@@ -209,6 +209,7 @@ export interface InternalTransferCommand {
   toCashAccountId: string;
   amount: string | number;
   businessDate: string;
+  reference?: string;
   description?: string;
   idempotencyKey?: string;
 }
@@ -1636,7 +1637,7 @@ export async function recordInternalTransfer(
   command: InternalTransferCommand
 ) {
   requireOrganizationScope(caller, command.organizationId);
-  requirePermission(caller, "accounting.ledger.read");
+  requirePermission(caller, "accounting.period.close");
 
   const amountDec = new Decimal(command.amount);
   if (amountDec.lte(0)) {
@@ -1675,14 +1676,20 @@ export async function recordInternalTransfer(
     },
   ];
 
+  const effectiveRef = command.reference?.trim() || undefined;
+  const effectiveIdempotencyKey =
+    command.idempotencyKey?.trim() ||
+    (effectiveRef ? `XFER-${command.organizationId}-${effectiveRef}` : undefined);
+
   const journal = await postJournalEntry(caller, {
     organizationId: command.organizationId,
     businessDate: command.businessDate,
     sourceModule: "MANUAL",
     sourceType: "BANK_TRANSFER",
+    sourceId: effectiveRef || effectiveIdempotencyKey,
     description: command.description || `Internal fund transfer: ${fromAcc.name} -> ${toAcc.name}`,
     lines,
-    idempotencyKey: command.idempotencyKey,
+    idempotencyKey: effectiveIdempotencyKey,
   });
 
   return journal;

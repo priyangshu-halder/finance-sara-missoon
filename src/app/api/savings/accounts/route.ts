@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/permissions/auth-guard";
-import { getSavingsAccounts, openSavingsAccount } from "@/modules/savings/savings-service";
+import {
+  getSavingsAccounts,
+  openSavingsAccount,
+  UploadedSavingsDocumentFile,
+} from "@/modules/savings/savings-service";
 import { AppError } from "@/lib/errors/app-error";
 
 export async function GET(req: NextRequest) {
@@ -49,6 +53,37 @@ export async function POST(req: NextRequest) {
         { error: { code: "UNAUTHORIZED", message: "Authentication required" } },
         { status: 401 }
       );
+    }
+
+    const contentType = req.headers.get("content-type") || "";
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await req.formData();
+      const files: UploadedSavingsDocumentFile[] = [];
+      const payload: Record<string, unknown> = {
+        organizationId: user.organizationId,
+      };
+
+      formData.forEach((value, key) => {
+        if (key !== "documents" && typeof value === "string") {
+          payload[key] = value;
+        }
+      });
+
+      const fileEntries = formData.getAll("documents");
+      for (const entry of fileEntries) {
+        if (entry instanceof File && entry.size > 0) {
+          const buffer = Buffer.from(await entry.arrayBuffer());
+          files.push({
+            fileName: entry.name,
+            mimeType: entry.type || "application/octet-stream",
+            buffer,
+          });
+        }
+      }
+
+      const account = await openSavingsAccount(user, payload as any, files);
+      return NextResponse.json(account, { status: 201 });
     }
 
     const body = await req.json();

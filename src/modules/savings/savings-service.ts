@@ -8,6 +8,7 @@ import {
   ValidationError,
 } from "@/lib/errors/app-error";
 import {
+  requireAnyPermission,
   requireOrganizationScope,
   requirePermission,
 } from "@/lib/permissions/auth-guard";
@@ -18,6 +19,16 @@ import {
   JournalLineInput,
 } from "@/modules/accounting/posting-service";
 import { getTodayBusinessDate } from "@/lib/dates/dates";
+import {
+  validateDocumentAttachmentFile,
+  saveSavingsAccountDocument,
+} from "@/lib/storage/storage-provider";
+
+export interface UploadedSavingsDocumentFile {
+  fileName: string;
+  mimeType: string;
+  buffer: Buffer;
+}
 
 const openSavingsAccountSchema = z.object({
   organizationId: z.string().uuid(),
@@ -69,10 +80,11 @@ const postInterestSchema = z.object({
  */
 export async function openSavingsAccount(
   caller: AuthenticatedUser,
-  input: z.input<typeof openSavingsAccountSchema>
+  input: z.input<typeof openSavingsAccountSchema>,
+  files?: UploadedSavingsDocumentFile[]
 ) {
   requireOrganizationScope(caller, input.organizationId);
-  requirePermission(caller, "savings.account.manage");
+  requireAnyPermission(caller, "savings.account.manage", "savings.account.create");
 
   const parsed = openSavingsAccountSchema.safeParse(input);
   if (!parsed.success) {
@@ -80,6 +92,13 @@ export async function openSavingsAccount(
   }
 
   const payload = parsed.data;
+
+  // Validate files before modifying database
+  if (files && files.length > 0) {
+    for (const file of files) {
+      validateDocumentAttachmentFile(file.fileName, file.mimeType, file.buffer.length);
+    }
+  }
 
   const customer = await prisma.customer.findUnique({ where: { id: payload.customerId } });
   if (!customer || customer.organizationId !== payload.organizationId) {
@@ -107,8 +126,25 @@ export async function openSavingsAccount(
     },
     include: {
       customer: true,
+      documents: true,
     },
   });
+
+  if (files && files.length > 0) {
+    for (const file of files) {
+      const stored = await saveSavingsAccountDocument(payload.organizationId, account.id, file);
+      await prisma.savingsAccountDocument.create({
+        data: {
+          organizationId: payload.organizationId,
+          accountId: account.id,
+          fileName: stored.fileName,
+          storagePath: stored.storagePath,
+          mimeType: stored.mimeType,
+          fileSize: stored.fileSize,
+        },
+      });
+    }
+  }
 
   await recordAuditEvent({
     organizationId: payload.organizationId,
@@ -120,8 +156,19 @@ export async function openSavingsAccount(
       accountNumber: payload.accountNumber,
       customerId: payload.customerId,
       productName: payload.productName,
+      documentsCount: files?.length || 0,
     },
   });
+
+  if (files && files.length > 0) {
+    return prisma.savingsAccount.findUniqueOrThrow({
+      where: { id: account.id },
+      include: {
+        customer: true,
+        documents: true,
+      },
+    });
+  }
 
   return account;
 }
@@ -742,7 +789,7 @@ export async function getSavingsAccounts(
     offset?: number;
   } = {}
 ) {
-  requirePermission(caller, "savings.account.manage");
+  requireAnyPermission(caller, "savings.account.manage", "savings.account.view");
 
   const where: Record<string, unknown> = {
     organizationId: caller.organizationId,
@@ -769,6 +816,7 @@ export async function getSavingsAccounts(
       where,
       include: {
         customer: true,
+        documents: true,
         _count: { select: { transactions: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -785,12 +833,13 @@ export async function getSavingsAccounts(
  * Retrieves savings account details including its transaction history.
  */
 export async function getSavingsAccountById(caller: AuthenticatedUser, accountId: string) {
-  requirePermission(caller, "savings.account.manage");
+  requireAnyPermission(caller, "savings.account.manage", "savings.account.view");
 
   const account = await prisma.savingsAccount.findUnique({
     where: { id: accountId },
     include: {
       customer: true,
+      documents: true,
       transactions: {
         include: { cashAccount: true },
         orderBy: { createdAt: "desc" },

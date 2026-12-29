@@ -54,6 +54,8 @@ model Organization {
   approvalHistories ApprovalHistory[]
   customerDocuments CustomerDocument[]
   dailyCashRecords DailyCashRecord[]
+  loanApplicationDocuments LoanApplicationDocument[]
+  savingsAccountDocuments  SavingsAccountDocument[]
 
   @@map("organizations")
 }
@@ -488,6 +490,7 @@ model LoanApplication {
   customer            Customer    @relation(fields: [customerId], references: [id], onDelete: Restrict)
   scheme              LoanScheme  @relation(fields: [schemeId], references: [id], onDelete: Restrict)
   disbursements       LoanDisbursement[]
+  documents           LoanApplicationDocument[]
 
   @@index([organizationId, status])
   @@index([organizationId, customerId])
@@ -632,6 +635,7 @@ model SavingsAccount {
   customer       Customer     @relation(fields: [customerId], references: [id], onDelete: Restrict)
   transactions   SavingsTransaction[]
   interestPostings DepositInterestPosting[]
+  documents      SavingsAccountDocument[]
 
   @@unique([organizationId, accountNumber])
   @@index([organizationId, customerId, status])
@@ -705,6 +709,8 @@ model TermDepositAccount {
   maturityDate           String
   projectedMaturityValue String    @default("0.0000") @db.VarChar(32)
   payoutInstruction      String    @default("PAYOUT_TO_SAVINGS") // PAYOUT_TO_SAVINGS, PAYOUT_TO_BANK, REINVEST
+  nomineeName            String?
+  nomineeRelation        String?
   cashAccountId          String?
   journalEntryId         String?
   closureJournalEntryId  String?
@@ -1217,6 +1223,42 @@ model DailyCashRecord {
   @@index([organizationId, businessDate])
   @@index([organizationId, cashAccountId])
   @@map("daily_cash_records")
+}
+
+model LoanApplicationDocument {
+  id             String          @id @default(uuid())
+  organizationId String
+  applicationId  String
+  fileName       String
+  storagePath    String
+  mimeType       String
+  fileSize       Int
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  application    LoanApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, applicationId])
+  @@map("loan_application_documents")
+}
+
+model SavingsAccountDocument {
+  id             String         @id @default(uuid())
+  organizationId String
+  accountId      String
+  fileName       String
+  storagePath    String
+  mimeType       String
+  fileSize       Int
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  account        SavingsAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, accountId])
+  @@map("savings_account_documents")
 }
 
 

@@ -85,4 +85,24 @@ describe("Customers CSV Export API (/api/customers/export)", () => {
     // Notice formula injection check: prepended single quote before '='
     expect(text).toContain("\"'=MALICIOUS_FORMULA\"");
   });
+
+  it("passes groupId filter to getCustomers", async () => {
+    vi.spyOn(authGuard, "getCurrentUser").mockResolvedValue(mockUser as any);
+    const getCustomersSpy = vi.spyOn(customerService, "getCustomers").mockResolvedValue({
+      items: [],
+      pagination: { page: 1, pageSize: 500, totalItems: 0, totalPages: 0 },
+    } as any);
+
+    const req = new NextRequest("http://localhost:3000/api/customers/export?groupId=grp-123&search=John");
+    const res = await GET(req);
+
+    expect(res.status).toBe(200);
+    expect(getCustomersSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        groupId: "grp-123",
+        search: "John",
+      })
+    );
+  });
 });

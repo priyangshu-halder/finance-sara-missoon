@@ -70,7 +70,10 @@ export async function generateCollectionSheet(
 
   if (payload.groupId) {
     loanWhere.customer = {
-      customerGroups: { some: { groupId: payload.groupId } },
+      OR: [
+        { groupId: payload.groupId },
+        { customerGroups: { some: { groupId: payload.groupId } } },
+      ],
     };
   } else if (payload.branchId) {
     loanWhere.customer = { branchId: payload.branchId };

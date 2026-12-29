@@ -61,6 +61,9 @@ interface DailyLoanItem {
     groupId: string | null;
     groupName: string;
     groupCode: string | null;
+    groupMeetingDay?: string | null;
+    groupMeetingDays?: string[];
+    groupIds?: string[];
   };
   scheme: {
     id: string;
@@ -152,6 +155,7 @@ interface GroupItem {
   id: string;
   name: string;
   code: string;
+  meetingDay?: string | null;
 }
 
 interface OrgInfo {
@@ -163,6 +167,7 @@ interface OrgInfo {
 
 interface CollectionsClientProps {
   currentUserId: string;
+  initialBusinessDate?: string;
   receipts: ReceiptItem[];
   overdueData: {
     summary: {
@@ -201,7 +206,25 @@ interface PrintableReceiptData {
   helpline: string;
 }
 
+const WEEKDAYS = [
+  "SUNDAY",
+  "MONDAY",
+  "TUESDAY",
+  "WEDNESDAY",
+  "THURSDAY",
+  "FRIDAY",
+  "SATURDAY",
+] as const;
+
+function getWeekdayName(dateStr: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return "";
+  const d = new Date(`${dateStr}T00:00:00.000Z`);
+  if (isNaN(d.getTime())) return "";
+  return WEEKDAYS[d.getUTCDay()];
+}
+
 export function CollectionsClient({
+  initialBusinessDate,
   receipts: initialReceipts,
   overdueData,
   dailyLoans,
@@ -215,8 +238,9 @@ export function CollectionsClient({
   const [activeTab, setActiveTab] = useState<"collection" | "overdue">("collection");
 
   // Daily Collection Filters
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = initialBusinessDate || new Date().toISOString().slice(0, 10);
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+  const selectedDayName = getWeekdayName(selectedDate);
   const [selectedGroupId, setSelectedGroupId] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [defaultCashAccountId, setDefaultCashAccountId] = useState<string>(
@@ -304,10 +328,25 @@ export function CollectionsClient({
   const [collectingLoanId, setCollectingLoanId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>("");
 
-  // Filter daily loans
+  // Filter daily loans: strictly show customers whose group collection day matches selectedDate's weekday
   const filteredDailyLoans = dailyLoans.filter((item) => {
-    if (selectedGroupId !== "ALL" && item.customer.groupId !== selectedGroupId) {
-      return false;
+    if (selectedDayName) {
+      const meetingDays =
+        item.customer.groupMeetingDays && item.customer.groupMeetingDays.length > 0
+          ? item.customer.groupMeetingDays
+          : item.customer.groupMeetingDay
+          ? [item.customer.groupMeetingDay.toUpperCase()]
+          : [];
+      if (!meetingDays.includes(selectedDayName)) {
+        return false;
+      }
+    }
+    if (selectedGroupId !== "ALL") {
+      const matchPrimary = item.customer.groupId === selectedGroupId;
+      const matchAny = item.customer.groupIds?.includes(selectedGroupId);
+      if (!matchPrimary && !matchAny) {
+        return false;
+      }
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
@@ -830,9 +869,17 @@ export function CollectionsClient({
                 <input
                   type="date"
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedDate(e.target.value);
+                    setSelectedLoanIds(new Set());
+                  }}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-800 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
                 />
+                {selectedDayName && (
+                  <span className="px-2 py-1 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-black uppercase tracking-wider">
+                    {selectedDayName}
+                  </span>
+                )}
               </div>
 
               {/* Group / Center Dropdown */}
@@ -843,10 +890,10 @@ export function CollectionsClient({
                   onChange={(e) => setSelectedGroupId(e.target.value)}
                   className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-800 bg-white uppercase focus:outline-none focus:ring-1 focus:ring-blue-500"
                 >
-                  <option value="ALL">ALL CENTERS & GROUPS</option>
+                  <option value="ALL">ALL {selectedDayName || ""} CENTERS &amp; GROUPS</option>
                   {groups.map((g) => (
                     <option key={g.id} value={g.id}>
-                      {g.name.toUpperCase()}
+                      {g.name.toUpperCase()} {g.meetingDay ? `(${g.meetingDay.toUpperCase()})` : ""}
                     </option>
                   ))}
                 </select>
@@ -970,9 +1017,12 @@ export function CollectionsClient({
                   {filteredDailyLoans.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="py-12 text-center text-slate-500">
-                        <p className="font-bold text-sm text-slate-700">No active loans found</p>
+                        <p className="font-bold text-sm text-slate-700">
+                          No collections scheduled for {selectedDayName || selectedDate}
+                        </p>
                         <p className="text-xs text-slate-400 mt-1">
-                          No loans match the selected date or group filter.
+                          Only borrowers belonging to groups whose collection day is{" "}
+                          <strong>{selectedDayName || "this weekday"}</strong> are shown for {selectedDate}.
                         </p>
                       </td>
                     </tr>
@@ -1027,6 +1077,11 @@ export function CollectionsClient({
                             <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200 uppercase truncate max-w-[160px]">
                               {item.customer.groupName}
                             </span>
+                            {item.customer.groupMeetingDay && (
+                              <div className="text-[10px] font-semibold text-slate-500 uppercase mt-0.5 pl-1">
+                                {item.customer.groupMeetingDay}
+                              </div>
+                            )}
                           </td>
 
                           {/* LOAN & SCHEME */}

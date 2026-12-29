@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard";
 import { reverseJournalEntry } from "@/modules/accounting/posting-service";
 import { getTodayBusinessDate } from "@/lib/dates/dates";
 import { AppError } from "@/lib/errors/app-error";
@@ -13,6 +13,8 @@ export async function POST(
     if (!user) {
       return NextResponse.json({ error: { code: "UNAUTHORIZED", message: "Authentication required" } }, { status: 401 });
     }
+
+    requirePermission(user, "accounting.period.close");
 
     const body = await req.json();
     const reversalReason = body.reversalReason;
