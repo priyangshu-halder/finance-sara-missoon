@@ -1,9 +1,17 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/permissions/auth-guard";
+import { getSetupStatus } from "@/modules/setup/setup-service";
 import { Button } from "@/components/ui/Button";
 
+export const dynamic = "force-dynamic";
+
 export default async function HomePage() {
+  const setupStatus = await getSetupStatus();
+  if (setupStatus.needsSetup) {
+    redirect("/setup");
+  }
+
   const user = await getCurrentUser();
 
   if (user) {

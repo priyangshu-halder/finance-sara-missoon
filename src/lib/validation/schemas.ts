@@ -41,7 +41,7 @@ export const createBranchSchema = z.object({
  * Authentication validation schemas
  */
 export const loginSchema = z.object({
-  organizationCode: codeSchema,
+  organizationCode: codeSchema.optional(),
   username: z.string().min(3).max(50),
   password: passwordSchema,
 });

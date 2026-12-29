@@ -2,20 +2,29 @@ import { NextRequest, NextResponse } from "next/server";
 import { loginSchema } from "@/lib/validation/schemas";
 import { login } from "@/modules/identity/auth-service";
 import { sessionCookieOptions } from "@/lib/auth/session";
-import { AppError } from "@/lib/errors/app-error";
+import { handleApiError } from "@/lib/errors/api-response";
 import { enforceRateLimit, clearRateLimit } from "@/lib/security/rate-limiter";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const parsed = loginSchema.safeParse(body);
+    const parsed = loginSchema.safeParse({
+      organizationCode:
+        typeof body?.organizationCode === "string" && body.organizationCode.trim() !== ""
+          ? body.organizationCode.trim().toUpperCase()
+          : undefined,
+      username: typeof body?.username === "string" ? body.username.trim() : body?.username,
+      password: body?.password,
+    });
 
     if (!parsed.success) {
       return NextResponse.json(
         {
           error: {
             code: "VALIDATION_ERROR",
-            message: "Invalid login payload",
+            message: "Please enter a valid username and password.",
             details: parsed.error.errors,
           },
         },
@@ -63,20 +72,7 @@ export async function POST(req: NextRequest) {
 
     return response;
   } catch (err: unknown) {
-    if (err instanceof AppError) {
-      return NextResponse.json(err.toJSON(), { status: err.statusCode });
-    }
-
-    console.error("Login unexpected error:", err);
-    return NextResponse.json(
-      {
-        error: {
-          code: "INTERNAL_SERVER_ERROR",
-          message: "An unexpected error occurred during authentication",
-        },
-      },
-      { status: 500 }
-    );
+    return handleApiError(err, "An unexpected error occurred during authentication");
   }
 }
 

@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db/prisma";
-import { UnauthorizedError } from "@/lib/errors/app-error";
+import { SetupRequiredError, UnauthorizedError } from "@/lib/errors/app-error";
 import {
   generateSessionToken,
   hashSessionToken,
@@ -42,7 +42,7 @@ export type UserWithAuthRelations = Prisma.UserGetPayload<{
 }>;
 
 export interface LoginParams {
-  organizationCode: string;
+  organizationCode?: string;
   username: string;
   password: string;
   ipAddress?: string;
@@ -122,16 +122,63 @@ export function buildAuthenticatedUserContext(userRecord: UserWithAuthRelations)
  * Authenticates a user against their organization credentials.
  */
 export async function login(params: LoginParams): Promise<LoginResult> {
-  const org = await prisma.organization.findUnique({
-    where: { code: params.organizationCode },
-  });
+  const normalizedOrgCode = params.organizationCode?.trim().toUpperCase() || undefined;
+  let org = null;
 
-  if (!org) {
-    throw new UnauthorizedError("Invalid credentials");
-  }
+  if (normalizedOrgCode) {
+    org = await prisma.organization.findUnique({
+      where: { code: normalizedOrgCode },
+    });
 
-  if (org.status !== "ACTIVE") {
-    throw new UnauthorizedError("Organization account is suspended or inactive");
+    if (!org) {
+      throw new UnauthorizedError("Invalid credentials");
+    }
+
+    if (org.status !== "ACTIVE") {
+      throw new UnauthorizedError("Organization account is suspended or inactive");
+    }
+  } else {
+    const activeOrgs = await prisma.organization.findMany({
+      where: { status: "ACTIVE" },
+      orderBy: { createdAt: "asc" },
+      take: 2,
+    });
+
+    if (activeOrgs.length === 0) {
+      const totalOrgCount = await prisma.organization.count();
+      if (totalOrgCount === 0) {
+        throw new SetupRequiredError(
+          "Application has not been configured yet. Please complete the setup wizard."
+        );
+      }
+      throw new UnauthorizedError("Organization account is suspended or inactive");
+    }
+
+    if (activeOrgs.length === 1) {
+      org = activeOrgs[0];
+    } else {
+      // Multi-organization fallback: match username uniquely across active organizations
+      const matchedUsers = await prisma.user.findMany({
+        where: {
+          username: params.username,
+          organization: { status: "ACTIVE" },
+        },
+        include: { organization: true },
+        take: 2,
+      });
+
+      if (matchedUsers.length === 0) {
+        throw new UnauthorizedError("Invalid credentials");
+      }
+
+      if (matchedUsers.length > 1) {
+        throw new UnauthorizedError(
+          "Multiple organizations match this username. Please contact your administrator."
+        );
+      }
+
+      org = matchedUsers[0].organization;
+    }
   }
 
   const user = await prisma.user.findUnique({

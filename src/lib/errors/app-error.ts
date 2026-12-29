@@ -7,6 +7,8 @@ export type ErrorCode =
   | "UNPROCESSABLE_ENTITY"
   | "TOO_MANY_REQUESTS"
   | "INVARIANT_VIOLATION"
+  | "SETUP_REQUIRED"
+  | "SERVICE_UNAVAILABLE"
   | "INTERNAL_SERVER_ERROR";
 
 export interface ErrorDetails {
@@ -80,6 +82,18 @@ export class InvariantViolationError extends AppError {
 export class TooManyRequestsError extends AppError {
   constructor(message = "Too many requests, please try again later") {
     super(message, "TOO_MANY_REQUESTS", 429);
+  }
+}
+
+export class SetupRequiredError extends AppError {
+  constructor(message = "Application setup is required before signing in") {
+    super(message, "SETUP_REQUIRED", 409);
+  }
+}
+
+export class ServiceUnavailableError extends AppError {
+  constructor(message = "Service is temporarily unavailable") {
+    super(message, "SERVICE_UNAVAILABLE", 503);
   }
 }
 

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getPublicSettings } from "@/modules/settings/settings-service";
 import { handleApiError } from "@/lib/errors/api-response";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
   try {
     const orgCode = req.nextUrl.searchParams.get("organizationCode") || undefined;
