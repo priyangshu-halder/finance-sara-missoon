@@ -80,15 +80,20 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
     }
   );
 
+  const [logoLoadError, setLogoLoadError] = useState(false);
+
   useEffect(() => {
-    if (!branding) {
-      fetch("/api/settings/public")
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.settings) setDynamicBranding(data.settings);
-        })
-        .catch(() => {});
+    setLogoLoadError(false);
+    if (branding) {
+      setDynamicBranding(branding);
+      return;
     }
+    fetch("/api/settings/public", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.settings) setDynamicBranding(data.settings);
+      })
+      .catch(() => {});
   }, [branding]);
 
   const navItems: NavEntry[] = useMemo(
@@ -195,10 +200,11 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
     <aside className="w-64 border-r border-slate-200 bg-white flex flex-col h-screen shrink-0">
       <div className="h-16 flex items-center px-6 border-b border-slate-200">
         <Link href="/dashboard" className="flex items-center gap-2.5 font-bold text-slate-900 tracking-tight min-w-0">
-          {dynamicBranding.companyLogo ? (
+          {dynamicBranding.companyLogo && !logoLoadError ? (
             <img
               src={dynamicBranding.companyLogo}
               alt="Logo"
+              onError={() => setLogoLoadError(true)}
               className="w-8 h-8 rounded-lg object-contain bg-white shrink-0 shadow-xs border border-slate-200 p-0.5"
             />
           ) : (

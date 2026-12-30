@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef } from "react";
+import { useRouter } from "next/navigation";
 import {
   Building2,
   UserCog,
@@ -37,6 +38,7 @@ interface Props {
 }
 
 export function SettingsClient({ initialCompany, initialGeneral, initialSystem, adminUser }: Props) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<"company" | "admin" | "general" | "system">("company");
 
   // Company State
@@ -74,8 +76,9 @@ export function SettingsClient({ initialCompany, initialGeneral, initialSystem, 
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setFeedback({ type: "error", message: "Only image files (JPEG, PNG, WebP) are permitted for the company logo." });
+    const allowedTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+    if (!allowedTypes.includes(file.type)) {
+      setFeedback({ type: "error", message: "Only PNG, JPEG, WebP, or GIF images are permitted for the company logo." });
       return;
     }
 
@@ -116,6 +119,8 @@ export function SettingsClient({ initialCompany, initialGeneral, initialSystem, 
       if (!res.ok) throw new Error(data.error?.message || "Failed to save company settings");
 
       setCompany(data.data);
+      setLogoPreview(data.data.companyLogo || null);
+      router.refresh();
       setFeedback({ type: "success", message: "Company & application settings saved successfully." });
     } catch (err: unknown) {
       setFeedback({ type: "error", message: err instanceof Error ? err.message : "Error saving settings" });
@@ -384,7 +389,7 @@ export function SettingsClient({ initialCompany, initialGeneral, initialSystem, 
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
                       onChange={handleLogoUpload}
                       className="hidden"
                     />

@@ -197,12 +197,19 @@ export async function updateCompanySettings(
   requireSuperAdmin(caller);
 
   // Validate logo format & size if provided
-  if (input.companyLogo) {
+  if (input.companyLogo !== undefined && input.companyLogo !== null && input.companyLogo !== "") {
     if (input.companyLogo.length > 5 * 1024 * 1024) {
       throw new ValidationError("Company logo image exceeds maximum allowed limit (5MB)");
     }
-    if (!input.companyLogo.startsWith("data:image/") && !input.companyLogo.startsWith("http://") && !input.companyLogo.startsWith("https://")) {
-      throw new ValidationError("Company logo must be a valid image data URI or URL");
+    const isSafeRasterDataUri = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(
+      input.companyLogo
+    );
+    const isHttpUrl =
+      input.companyLogo.startsWith("http://") || input.companyLogo.startsWith("https://");
+    if (!isSafeRasterDataUri && !isHttpUrl) {
+      throw new ValidationError(
+        "Company logo must be a valid PNG, JPEG, WebP, or GIF image data URI, or an http(s) URL"
+      );
     }
   }
 
@@ -214,7 +221,6 @@ export async function updateCompanySettings(
   const entries: [string, string][] = [
     ["company.name", input.companyName ?? ""],
     ["company.appName", input.appName ?? ""],
-    ["company.logo", input.companyLogo ?? ""],
     ["company.address", input.companyAddress ?? ""],
     ["company.registeredOfficeAddress", input.registeredOfficeAddress ?? ""],
     ["company.phoneNumber", input.phoneNumber ?? ""],
@@ -245,6 +251,33 @@ export async function updateCompanySettings(
             organizationId: caller.organizationId,
             key,
             value: val,
+          },
+        });
+      }
+    }
+
+    // Explicitly save or clear company logo when included in payload
+    if ("companyLogo" in input) {
+      if (input.companyLogo === null || input.companyLogo === "") {
+        await tx.businessSetting.deleteMany({
+          where: {
+            organizationId: caller.organizationId,
+            key: "company.logo",
+          },
+        });
+      } else if (typeof input.companyLogo === "string") {
+        await tx.businessSetting.upsert({
+          where: {
+            organizationId_key: {
+              organizationId: caller.organizationId,
+              key: "company.logo",
+            },
+          },
+          update: { value: input.companyLogo },
+          create: {
+            organizationId: caller.organizationId,
+            key: "company.logo",
+            value: input.companyLogo,
           },
         });
       }
