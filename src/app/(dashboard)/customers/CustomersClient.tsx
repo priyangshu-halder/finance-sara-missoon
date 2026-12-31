@@ -831,13 +831,10 @@ export default function CustomersClient({
                   CONTACT
                 </th>
                 <th className="py-3 px-4 text-[11px] font-black uppercase tracking-wider text-white">
-                  BRANCH & CENTER
+                  GROUP
                 </th>
                 <th className="py-3 px-4 text-[11px] font-black uppercase tracking-wider text-white">
                   AADHAAR / KYC
-                </th>
-                <th className="py-3 px-4 text-[11px] font-black uppercase tracking-wider text-white">
-                  OCCUPATION
                 </th>
                 <th className="py-3 px-4 text-[11px] font-black uppercase tracking-wider text-white">
                   STATUS
@@ -851,7 +848,7 @@ export default function CustomersClient({
             <tbody className="divide-y divide-slate-100 text-xs">
               {filteredCustomers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-500">
+                  <td colSpan={7} className="py-12 text-center text-slate-500">
                     <p className="font-semibold text-sm text-slate-700">No customers found</p>
                     <p className="text-xs text-slate-400 mt-1">
                       Try adjusting your search criteria or register a new borrower.
@@ -866,11 +863,9 @@ export default function CustomersClient({
                   const spouseOrGuardian = cust.guardianName
                     ? `SPOUSE: ${cust.guardianName.toUpperCase()}`
                     : "SPOUSE / GUARDIAN: N/A";
-                  const branchName = cust.branch?.name ? cust.branch.name.toUpperCase() : "KOLKATA HEAD OFFICE";
-
-                  // Group/Center display
+                  // Group display
                   const groupNames = cust.customerGroups?.map((g) => g.group?.name?.toUpperCase()).filter(Boolean).join(" • ");
-                  const centerGroupDisplay = groupNames || (cust.group?.name ? cust.group.name.toUpperCase() : "GENERAL / UNASSIGNED");
+                  const groupDisplay = groupNames || (cust.group?.name ? cust.group.name.toUpperCase() : "UNASSIGNED");
 
                   return (
                     <tr key={cust.id} className="hover:bg-slate-50/80 transition-colors">
@@ -917,16 +912,11 @@ export default function CustomersClient({
                         )}
                       </td>
 
-                      {/* BRANCH & CENTER */}
+                      {/* GROUP */}
                       <td className="py-3.5 px-4 max-w-[240px]">
-                        <div>
-                          <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-blue-700 border border-blue-200 uppercase tracking-tight">
-                            {branchName}
-                          </span>
-                          <div className="text-[10.5px] font-semibold text-slate-600 uppercase mt-1 truncate">
-                            {centerGroupDisplay}
-                          </div>
-                        </div>
+                        <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-blue-700 border border-blue-200 uppercase tracking-tight">
+                          {groupDisplay}
+                        </span>
                       </td>
 
                       {/* AADHAAR / KYC */}
@@ -949,11 +939,6 @@ export default function CustomersClient({
                             )}
                           </div>
                         </div>
-                      </td>
-
-                      {/* OCCUPATION */}
-                      <td className="py-3.5 px-4 font-bold text-slate-800 text-[11px] uppercase tracking-tight whitespace-nowrap">
-                        {cust.primaryOccupation || cust.occupation || "BUSINESS & TRADING"}
                       </td>
 
                       {/* STATUS */}
