@@ -1,6 +1,6 @@
 import React from "react";
 import { redirect } from "next/navigation";
-import { getCurrentUser } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, requireSuperAdmin } from "@/lib/permissions/auth-guard";
 import { prisma } from "@/lib/db/prisma";
 import { getTodayBusinessDate } from "@/lib/dates/dates";
 import { BackdatedEntriesClient } from "./BackdatedEntriesClient";
@@ -10,6 +10,8 @@ export default async function BackdatedEntriesPage() {
   if (!user) {
     redirect("/login");
   }
+
+  requireSuperAdmin(user);
 
   const orgId = user.organizationId;
 
@@ -67,7 +69,7 @@ export default async function BackdatedEntriesPage() {
       take: 300,
     }),
     prisma.savingsAccount.findMany({
-      where: { organizationId: orgId, status: "ACTIVE" },
+      where: { organizationId: orgId, status: { not: "REJECTED" } },
       include: {
         customer: { select: { id: true, customerCode: true, fullName: true } },
       },
@@ -132,7 +134,11 @@ export default async function BackdatedEntriesPage() {
       schemes={JSON.parse(JSON.stringify(schemes))}
       approvedApplications={JSON.parse(JSON.stringify(approvedApplications))}
       activeLoans={JSON.parse(JSON.stringify(activeLoans))}
-      savingsAccounts={JSON.parse(JSON.stringify(savingsAccounts))}
+      savingsAccounts={JSON.parse(JSON.stringify(savingsAccounts.filter((a) => a.status === "ACTIVE")))}
+      allSavingsCustomerEntries={savingsAccounts.map((a) => ({
+        customerId: a.customerId,
+        accountNumber: a.accountNumber,
+      }))}
       depositProducts={JSON.parse(JSON.stringify(depositProducts))}
       termDeposits={JSON.parse(JSON.stringify(termDeposits))}
       expenseCategories={JSON.parse(JSON.stringify(expenseCategories))}

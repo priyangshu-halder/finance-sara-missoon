@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Decimal from "decimal.js";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -25,6 +26,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
+import { DocumentUploader } from "@/components/ui/DocumentUploader";
 
 type TabId =
   | "loans"
@@ -160,6 +162,7 @@ interface Props {
   approvedApplications: ApprovedAppOption[];
   activeLoans: ActiveLoanOption[];
   savingsAccounts: SavingsAccountOption[];
+  allSavingsCustomerEntries?: Array<{ customerId: string; accountNumber: string }>;
   depositProducts: DepositProductOption[];
   termDeposits: TermDepositOption[];
   expenseCategories: ExpenseCategoryOption[];
@@ -199,6 +202,7 @@ export function BackdatedEntriesClient({
   approvedApplications,
   activeLoans,
   savingsAccounts,
+  allSavingsCustomerEntries = [],
   depositProducts,
   termDeposits,
   expenseCategories,
@@ -229,13 +233,6 @@ export function BackdatedEntriesClient({
   };
 
   // --- Form States ---
-  const [disburseForm, setDisburseForm] = useState({
-    applicationId: approvedApplications[0]?.id || "",
-    disbursementDate: defaultDate,
-    cashAccountId: cashAccounts[0]?.id || "",
-    sourceReference: makeRef("HIST-DISB"),
-  });
-
   const [loanAppForm, setLoanAppForm] = useState({
     customerId: customers[0]?.id || "",
     schemeId: schemes[0]?.id || "",
@@ -243,8 +240,7 @@ export function BackdatedEntriesClient({
     requestedTermMonths: String(schemes[0]?.versions[0]?.termMonths || 12),
     totalRepaymentAmount: schemes[0]?.versions[0]?.totalRepaymentAmount || "",
     historicalDate: defaultDate,
-    purpose: "",
-    status: "SUBMITTED" as "DRAFT" | "SUBMITTED",
+    collectedAmount: "",
   });
 
   const [collectionForm, setCollectionForm] = useState({
@@ -271,24 +267,27 @@ export function BackdatedEntriesClient({
     autoSubmit: true,
   });
 
-  const [payExpenseForm, setPayExpenseForm] = useState({
-    expenseId: approvedExpenses[0]?.id || "",
-    cashAccountId: cashAccounts[0]?.id || "",
-    businessDate: approvedExpenses[0]?.expenseDate || defaultDate,
-    amount: approvedExpenses[0]?.amount || "",
-    paymentReference: makeRef("BD-EXPPAY"),
-  });
+  // Enforce one savings account per customer (matching main Savings page)
+  const existingSavingsByCustomerId = useMemo(
+    () =>
+      new Map(
+        allSavingsCustomerEntries.map((entry) => [entry.customerId, entry.accountNumber])
+      ),
+    [allSavingsCustomerEntries]
+  );
+  const firstEligibleSavingsCustomerId = useMemo(
+    () => customers.find((c) => !existingSavingsByCustomerId.has(c.id))?.id || "",
+    [customers, existingSavingsByCustomerId]
+  );
 
+  const [savingsOpenFiles, setSavingsOpenFiles] = useState<File[]>([]);
   const [savingsOpenForm, setSavingsOpenForm] = useState({
-    customerId: customers[0]?.id || "",
+    customerId: firstEligibleSavingsCustomerId,
     accountNumber: makeRef("SV"),
     productName: "Member General Savings",
-    minBalance: "100.0000",
     interestRate: "4.0000",
     openingDate: defaultDate,
     initialDeposit: "",
-    cashAccountId: cashAccounts[0]?.id || "",
-    note: "Historical opening balance",
   });
 
   const [savingsDepositForm, setSavingsDepositForm] = useState({
@@ -309,18 +308,34 @@ export function BackdatedEntriesClient({
     note: "",
   });
 
-  const [tdOpenForm, setTdOpenForm] = useState({
-    customerId: customers[0]?.id || "",
-    productId: depositProducts[0]?.id || "",
-    accountNumber: makeRef(depositProducts[0]?.productType === "RD" ? "RD" : "FD"),
-    principal: depositProducts[0]?.minPrincipal || "",
-    termMonths: String(depositProducts[0]?.termMonths || 12),
-    interestRate: depositProducts[0]?.interestRate || "",
-    depositDate: defaultDate,
-    cashAccountId: cashAccounts[0]?.id || "",
-    payoutInstruction: "PAYOUT_TO_SAVINGS" as "PAYOUT_TO_SAVINGS" | "PAYOUT_TO_BANK" | "REINVEST",
-    nomineeName: "",
-    nomineeRelation: "",
+  const fdProducts = useMemo(
+    () => depositProducts.filter((p) => p.productType === "FD"),
+    [depositProducts]
+  );
+  const rdProducts = useMemo(
+    () => depositProducts.filter((p) => p.productType === "RD"),
+    [depositProducts]
+  );
+
+  const [tdOpenForm, setTdOpenForm] = useState(() => {
+    const initialType: "FD" | "RD" = fdProducts.length > 0 || rdProducts.length === 0 ? "FD" : "RD";
+    const initialProd = initialType === "FD" ? fdProducts[0] : rdProducts[0];
+    const initialMonths = String(initialProd?.termMonths || 12);
+    return {
+      depositType: initialType,
+      customerId: customers[0]?.id || "",
+      productId: initialProd?.id || "",
+      accountNumber: makeRef(initialType),
+      principal: "",
+      maturityAmount: "",
+      termMonths: initialMonths,
+      interestRate: initialType === "RD" ? initialProd?.interestRate || "7.0000" : "0.0000",
+      depositDate: defaultDate,
+      maturityDate: addMonthsIso(defaultDate, Math.max(1, parseInt(initialMonths, 10) || 12)),
+      payoutInstruction: "PAYOUT_TO_SAVINGS" as "PAYOUT_TO_SAVINGS" | "PAYOUT_TO_BANK" | "REINVEST",
+      nomineeName: "",
+      nomineeRelation: "",
+    };
   });
 
   const activeRdAccounts = useMemo(
@@ -359,6 +374,25 @@ export function BackdatedEntriesClient({
     tdOpenForm.depositDate,
     Math.max(1, parseInt(tdOpenForm.termMonths || "12", 10) || 12)
   );
+  const rdProjectedSummary = useMemo(() => {
+    if (tdOpenForm.depositType !== "RD") return null;
+    const rawMonthly = tdOpenForm.principal.trim();
+    const months = parseInt(tdOpenForm.termMonths || "0", 10);
+    if (!rawMonthly || !Number.isFinite(Number(rawMonthly)) || Number(rawMonthly) <= 0 || months < 1) {
+      return null;
+    }
+    const monthly = new Decimal(rawMonthly);
+    const rate = new Decimal(tdOpenForm.interestRate || selectedTdProduct?.interestRate || "7.0");
+    const totalDeposit = monthly.times(months);
+    const estInterest = monthly.times(months * (months + 1)).times(rate).div(2400);
+    const projectedMaturity = totalDeposit.plus(estInterest);
+    return {
+      totalDeposit: totalDeposit.toFixed(2),
+      estInterest: estInterest.toFixed(2),
+      projectedMaturity: projectedMaturity.toFixed(2),
+      rate: rate.toFixed(2),
+    };
+  }, [tdOpenForm.depositType, tdOpenForm.principal, tdOpenForm.termMonths, tdOpenForm.interestRate, selectedTdProduct]);
 
   const parseError = (data: Record<string, unknown>, fallback: string): string => {
     const err = data.error as { message?: string } | undefined;
@@ -366,47 +400,13 @@ export function BackdatedEntriesClient({
   };
 
   // --- Submit Handlers ---
-  const handleDisburseLoan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const app = approvedApplications.find((a) => a.id === disburseForm.applicationId);
-    if (!app) return;
-    setSubmitting(true);
-    setFeedback(null);
-    try {
-      const res = await fetch("/api/loans/disburse", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          applicationId: app.id,
-          disbursementDate: disburseForm.disbursementDate,
-          amount: parseFloat(app.requestedPrincipal).toFixed(4),
-          ...(disburseForm.cashAccountId ? { cashAccountId: disburseForm.cashAccountId } : {}),
-          ...(disburseForm.sourceReference.trim()
-            ? { sourceReference: disburseForm.sourceReference.trim() }
-            : {}),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(parseError(data, "Failed to post backdated loan disbursement"));
-      const msg = `Loan ${data.result?.loanAccount?.loanAccountNumber || ""} disbursed on ${disburseForm.disbursementDate} for ${app.customer.fullName}.`;
-      setFeedback({ type: "success", message: msg });
-      recordLog("LOAN DISBURSEMENT", disburseForm.disbursementDate, msg);
-      setDisburseForm((f) => ({ ...f, sourceReference: makeRef("HIST-DISB") }));
-      router.refresh();
-    } catch (err: unknown) {
-      setFeedback({ type: "error", message: (err as Error).message });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleCreateLoanApp = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setFeedback(null);
     try {
-      const purposeWithDate = `[Historical Date: ${loanAppForm.historicalDate}] ${loanAppForm.purpose.trim()}`;
-      const res = await fetch("/api/loans/applications", {
+      const collectedVal = loanAppForm.collectedAmount.trim();
+      const res = await fetch("/api/backdated/loans", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -417,16 +417,24 @@ export function BackdatedEntriesClient({
             ? parseInt(loanAppForm.requestedTermMonths, 10)
             : undefined,
           totalRepaymentAmount: loanAppForm.totalRepaymentAmount || undefined,
-          purpose: purposeWithDate.slice(0, 300),
-          status: loanAppForm.status,
+          disbursementDate: loanAppForm.historicalDate,
+          ...(collectedVal && Number(collectedVal) > 0
+            ? { collectedAmount: collectedVal }
+            : {}),
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(parseError(data, "Failed to create historical loan application"));
-      const msg = `Loan application recorded (${loanAppForm.status}) noting historical date ${loanAppForm.historicalDate}. Approve via an independent checker, then disburse above.`;
+      if (!res.ok) throw new Error(parseError(data, "Failed to digitize ongoing loan"));
+      const loanNum = data.result?.loanAccount?.loanAccountNumber || "";
+      const isCompleted = data.finalStatus === "CLOSED";
+      const msg = isCompleted
+        ? `Loan ${loanNum} digitized as COMPLETED (CLOSED) on ${loanAppForm.historicalDate} — full ₹${data.collectedAmount} recorded.`
+        : Number(data.collectedAmount || "0") > 0
+        ? `Ongoing loan ${loanNum} digitized on ${loanAppForm.historicalDate} — ₹${data.collectedAmount} collected so far, ₹${data.remainingBalance} remaining for standard collection.`
+        : `Ongoing loan ${loanNum} digitized & activated on ${loanAppForm.historicalDate} (schedule and GL voucher posted).`;
       setFeedback({ type: "success", message: msg });
-      recordLog("LOAN APPLICATION", loanAppForm.historicalDate, msg);
-      setLoanAppForm((f) => ({ ...f, purpose: "" }));
+      recordLog(isCompleted ? "COMPLETED LOAN" : "ONGOING LOAN", loanAppForm.historicalDate, msg);
+      setLoanAppForm((f) => ({ ...f, collectedAmount: "" }));
       router.refresh();
     } catch (err: unknown) {
       setFeedback({ type: "error", message: (err as Error).message });
@@ -472,7 +480,7 @@ export function BackdatedEntriesClient({
     setSubmitting(true);
     setFeedback(null);
     try {
-      const res = await fetch("/api/expenses", {
+      const res = await fetch("/api/backdated/expenses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -486,14 +494,13 @@ export function BackdatedEntriesClient({
           paymentMethod: expenseForm.paymentMethod,
           description: expenseForm.description.trim() || undefined,
           supportingRef: expenseForm.supportingRef.trim() || undefined,
-          autoSubmit: expenseForm.autoSubmit,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(parseError(data, "Failed to record backdated expense"));
-      const msg = `Expense ${data.voucherNumber || expenseForm.voucherNumber} (₹${expenseForm.amount}) recorded for ${expenseForm.expenseDate}.`;
+      if (!res.ok) throw new Error(parseError(data, "Failed to record and post backdated expense"));
+      const msg = `Expense ${data.voucherNumber || expenseForm.voucherNumber} (₹${expenseForm.amount}) recorded & posted to accounting on ${expenseForm.expenseDate}.`;
       setFeedback({ type: "success", message: msg });
-      recordLog("EXPENSE ENTRY", expenseForm.expenseDate, msg);
+      recordLog("EXPENSE POSTED", expenseForm.expenseDate, msg);
       setExpenseForm((f) => ({
         ...f,
         voucherNumber: makeRef("BD-EXP"),
@@ -510,75 +517,43 @@ export function BackdatedEntriesClient({
     }
   };
 
-  const handlePayExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payExpenseForm.expenseId) return;
-    setSubmitting(true);
-    setFeedback(null);
-    try {
-      const res = await fetch(`/api/expenses/${payExpenseForm.expenseId}/pay`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cashAccountId: payExpenseForm.cashAccountId,
-          paymentReference: payExpenseForm.paymentReference.trim(),
-          amount: Number(payExpenseForm.amount).toFixed(4),
-          businessDate: payExpenseForm.businessDate,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(parseError(data, "Failed to post backdated expense payment"));
-      const msg = `Expense payment ₹${payExpenseForm.amount} posted on ${payExpenseForm.businessDate} (${payExpenseForm.paymentReference}).`;
-      setFeedback({ type: "success", message: msg });
-      recordLog("EXPENSE PAYOUT", payExpenseForm.businessDate, msg);
-      setPayExpenseForm((f) => ({ ...f, paymentReference: makeRef("BD-EXPPAY") }));
-      router.refresh();
-    } catch (err: unknown) {
-      setFeedback({ type: "error", message: (err as Error).message });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleOpenSavings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setFeedback(null);
     try {
+      if (!savingsOpenForm.customerId) {
+        throw new Error("Please select an eligible customer without an existing savings account.");
+      }
+      const existingAccNum = existingSavingsByCustomerId.get(savingsOpenForm.customerId);
+      if (existingAccNum) {
+        throw new Error(
+          `This customer already has a savings account (${existingAccNum}). Only one savings account is allowed per customer.`
+        );
+      }
+
+      const initAmt = parseFloat(savingsOpenForm.initialDeposit || "0");
+      const formData = new FormData();
+      formData.append("customerId", savingsOpenForm.customerId);
+      formData.append("accountNumber", savingsOpenForm.accountNumber.trim());
+      formData.append("productName", savingsOpenForm.productName.trim());
+      formData.append("minBalance", "0.0000");
+      formData.append("interestRate", Number(savingsOpenForm.interestRate || 0).toFixed(4));
+      formData.append("requireApproval", "false");
+      if (initAmt > 0) {
+        formData.append("initialDepositAmount", initAmt.toFixed(4));
+        formData.append("initialDepositDate", savingsOpenForm.openingDate);
+      }
+      for (const f of savingsOpenFiles) {
+        formData.append("documents", f);
+      }
+
       const createRes = await fetch("/api/savings/accounts", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerId: savingsOpenForm.customerId,
-          accountNumber: savingsOpenForm.accountNumber.trim(),
-          productName: savingsOpenForm.productName.trim(),
-          minBalance: Number(savingsOpenForm.minBalance || 0).toFixed(4),
-          interestRate: Number(savingsOpenForm.interestRate || 0).toFixed(4),
-        }),
+        body: formData,
       });
       const account = await createRes.json();
       if (!createRes.ok) throw new Error(parseError(account, "Failed to open savings account"));
-
-      const initAmt = parseFloat(savingsOpenForm.initialDeposit || "0");
-      if (initAmt > 0) {
-        const depRes = await fetch(`/api/savings/accounts/${account.id}/deposit`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            amount: initAmt.toFixed(4),
-            businessDate: savingsOpenForm.openingDate,
-            transactionRef: makeRef("OPEN-DEP"),
-            cashAccountId: savingsOpenForm.cashAccountId || undefined,
-            note: savingsOpenForm.note.trim() || "Historical opening balance",
-          }),
-        });
-        const depData = await depRes.json();
-        if (!depRes.ok) {
-          throw new Error(
-            `Account ${account.accountNumber} created, but initial deposit failed: ${parseError(depData, "Deposit failed")}`
-          );
-        }
-      }
 
       const msg =
         initAmt > 0
@@ -586,7 +561,16 @@ export function BackdatedEntriesClient({
           : `Savings account ${account.accountNumber} opened (zero balance).`;
       setFeedback({ type: "success", message: msg });
       recordLog("SAVINGS ACCOUNT", savingsOpenForm.openingDate, msg);
-      setSavingsOpenForm((f) => ({ ...f, accountNumber: makeRef("SV"), initialDeposit: "" }));
+      setSavingsOpenFiles([]);
+      setSavingsOpenForm((f) => ({
+        ...f,
+        customerId:
+          customers.find(
+            (c) => c.id !== f.customerId && !existingSavingsByCustomerId.has(c.id)
+          )?.id || "",
+        accountNumber: makeRef("SV"),
+        initialDeposit: "",
+      }));
       router.refresh();
     } catch (err: unknown) {
       setFeedback({ type: "error", message: (err as Error).message });
@@ -609,6 +593,7 @@ export function BackdatedEntriesClient({
           transactionRef: savingsDepositForm.transactionRef.trim(),
           cashAccountId: savingsDepositForm.cashAccountId || undefined,
           note: savingsDepositForm.note.trim() || undefined,
+          requireApproval: false,
         }),
       });
       const data = await res.json();
@@ -639,6 +624,7 @@ export function BackdatedEntriesClient({
           transactionRef: savingsWithdrawForm.transactionRef.trim(),
           cashAccountId: savingsWithdrawForm.cashAccountId || undefined,
           note: savingsWithdrawForm.note.trim() || undefined,
+          requireApproval: false,
         }),
       });
       const data = await res.json();
@@ -660,31 +646,107 @@ export function BackdatedEntriesClient({
     setSubmitting(true);
     setFeedback(null);
     try {
+      const isFd = tdOpenForm.depositType === "FD";
+      const principalRaw = tdOpenForm.principal.trim();
+      const months = parseInt(tdOpenForm.termMonths, 10);
+
+      if (!principalRaw || !Number.isFinite(Number(principalRaw)) || Number(principalRaw) <= 0) {
+        throw new Error(isFd ? "Please enter a valid capital amount." : "Please enter a valid monthly installment amount.");
+      }
+      if (!months || months < 1) {
+        throw new Error("Please enter a valid time period in months.");
+      }
+
+      const principalDec = new Decimal(principalRaw);
+      let prodId = tdOpenForm.productId;
+      let interestRatePayload: string;
+      let projectedMaturityPayload: string;
+      let finalMaturityDate = isFd ? tdOpenForm.maturityDate || computedTdMaturityDate : computedTdMaturityDate;
+
+      if (isFd) {
+        const maturityRaw = tdOpenForm.maturityAmount.trim();
+        if (!maturityRaw || !Number.isFinite(Number(maturityRaw)) || Number(maturityRaw) <= 0) {
+          throw new Error("Please enter a valid FD maturity amount.");
+        }
+        const maturityDec = new Decimal(maturityRaw);
+
+        // Align with DepositsClient: silently ensure a backing FD product exists if none configured
+        let fdProd = fdProducts.find((p) => p.id === prodId) || fdProducts[0];
+        if (!fdProd) {
+          const autoRes = await fetch("/api/term-deposits/products", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              code: `FD-STD-${Date.now().toString().slice(-4)}`,
+              name: "Fixed Deposit",
+              productType: "FD",
+              interestRate: "0.0000",
+              interestMethod: "SIMPLE",
+              termMonths: months,
+              minPrincipal: "1.0000",
+              maxPrincipal: "999999999.0000",
+              prematurePenaltyRate: "0.0000",
+              installmentFrequency: "MONTHLY",
+              status: "ACTIVE",
+            }),
+          });
+          if (autoRes.ok) {
+            fdProd = await autoRes.json();
+          }
+        }
+        if (!fdProd) {
+          throw new Error("Unable to initialize Fixed Deposit configuration.");
+        }
+        prodId = fdProd.id;
+        interestRatePayload = "0.0000";
+        projectedMaturityPayload = maturityDec.toFixed(4);
+      } else {
+        const rdProd = rdProducts.find((p) => p.id === prodId) || rdProducts[0];
+        if (!rdProd) {
+          throw new Error("No Recurring Deposit scheme found. Please configure a deposit product first.");
+        }
+        prodId = rdProd.id;
+        const rateDec = new Decimal(tdOpenForm.interestRate || rdProd.interestRate || "7.0");
+        const totalDeposit = principalDec.times(months);
+        const estInterest = principalDec.times(months * (months + 1)).times(rateDec).div(2400);
+        interestRatePayload = rateDec.toFixed(4);
+        projectedMaturityPayload = totalDeposit.plus(estInterest).toFixed(2);
+        finalMaturityDate = computedTdMaturityDate;
+      }
+
       const res = await fetch("/api/term-deposits/accounts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           customerId: tdOpenForm.customerId,
-          productId: tdOpenForm.productId,
+          productId: prodId,
           accountNumber: tdOpenForm.accountNumber.trim(),
-          principal: Number(tdOpenForm.principal).toFixed(4),
-          termMonths: parseInt(tdOpenForm.termMonths, 10),
-          interestRate: tdOpenForm.interestRate ? Number(tdOpenForm.interestRate).toFixed(4) : undefined,
+          principal: principalDec.toFixed(4),
+          termMonths: months,
+          interestRate: interestRatePayload,
+          projectedMaturityValue: projectedMaturityPayload,
           depositDate: tdOpenForm.depositDate,
-          maturityDate: computedTdMaturityDate,
-          cashAccountId: tdOpenForm.cashAccountId || undefined,
-          payoutInstruction: tdOpenForm.payoutInstruction,
+          maturityDate: finalMaturityDate,
+          payoutInstruction: "PAYOUT_TO_SAVINGS",
           nomineeName: tdOpenForm.nomineeName.trim() || undefined,
           nomineeRelation: tdOpenForm.nomineeRelation.trim() || undefined,
+          status: "ACTIVE",
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(parseError(data, "Failed to open backdated RD/FD account"));
-      const label = selectedTdProduct?.productType === "RD" ? "RD" : "FD";
-      const msg = `${label} account ${data.accountNumber || tdOpenForm.accountNumber} opened with start date ${tdOpenForm.depositDate} (maturity ${computedTdMaturityDate}).`;
+      const label = isFd ? "FD" : "RD";
+      const msg = `${label} account ${data.accountNumber || tdOpenForm.accountNumber} opened with start date ${tdOpenForm.depositDate} (maturity ${finalMaturityDate}).`;
       setFeedback({ type: "success", message: msg });
       recordLog(`${label} OPENING`, tdOpenForm.depositDate, msg);
-      setTdOpenForm((f) => ({ ...f, accountNumber: makeRef(label), nomineeName: "", nomineeRelation: "" }));
+      setTdOpenForm((f) => ({
+        ...f,
+        accountNumber: makeRef(label),
+        principal: "",
+        maturityAmount: "",
+        nomineeName: "",
+        nomineeRelation: "",
+      }));
       router.refresh();
     } catch (err: unknown) {
       setFeedback({ type: "error", message: (err as Error).message });
@@ -915,63 +977,12 @@ export function BackdatedEntriesClient({
         <>
           {/* TAB 1: LOANS */}
           {activeTab === "loans" && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="max-w-2xl">
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Disburse Approved Loan (Backdated)</CardTitle>
+                  <CardTitle className="text-base">Digitize Ongoing / Previous Loan</CardTitle>
                   <CardDescription>
-                    Generates the repayment schedule and balanced GL voucher starting from the selected historical disbursement date.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={handleDisburseLoan} className="space-y-4">
-                    <Select
-                      label="Approved Loan Application *"
-                      required
-                      value={disburseForm.applicationId}
-                      onChange={(e) => setDisburseForm({ ...disburseForm, applicationId: e.target.value })}
-                    >
-                      {approvedApplications.length === 0 && (
-                        <option value="">No approved applications pending disbursement</option>
-                      )}
-                      {approvedApplications.map((app) => (
-                        <option key={app.id} value={app.id}>
-                          {app.customer.fullName} ({app.customer.customerCode}) — ₹{Number(app.requestedPrincipal).toLocaleString("en-IN")} • {app.scheme.name}
-                        </option>
-                      ))}
-                    </Select>
-
-                    <Input
-                      label="Historical Disbursement Date *"
-                      type="date"
-                      required
-                      value={disburseForm.disbursementDate}
-                      onChange={(e) => setDisburseForm({ ...disburseForm, disbursementDate: e.target.value })}
-                    />
-
-                    <Input
-                      label="Voucher Source Reference"
-                      value={disburseForm.sourceReference}
-                      onChange={(e) => setDisburseForm({ ...disburseForm, sourceReference: e.target.value })}
-                      helperText="Auto-generated if left blank"
-                    />
-
-                    <Button
-                      type="submit"
-                      disabled={submitting || !disburseForm.applicationId}
-                      className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"
-                    >
-                      {submitting ? "Posting..." : "Post Backdated Loan Disbursement"}
-                    </Button>
-                  </form>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Enter Previous / Current Loan Application</CardTitle>
-                  <CardDescription>
-                    Submit a historical loan application noting its original date. An independent checker approves it under maker-checker rules, then disburse on the left with its backdated date.
+                    Super Admin direct entry — no checker/maker approval or document upload required. Enter the amount collected so far for ongoing loans (remaining balance collects normally), or the full repaid total if tenure is already completed.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -1050,15 +1061,49 @@ export function BackdatedEntriesClient({
                     />
 
                     <Input
-                      label="Purpose / Legacy Reference *"
-                      required
-                      placeholder="e.g. Old ledger #42 - dairy cattle loan"
-                      value={loanAppForm.purpose}
-                      onChange={(e) => setLoanAppForm({ ...loanAppForm, purpose: e.target.value })}
+                      label="Accumulated Amount Collected So Far (₹)"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00 (Optional — enter full total repaid if tenure completed)"
+                      value={loanAppForm.collectedAmount}
+                      onChange={(e) => setLoanAppForm({ ...loanAppForm, collectedAmount: e.target.value })}
+                      helperText={(() => {
+                        const totalTarget = Number(
+                          loanAppForm.totalRepaymentAmount || loanAppForm.requestedPrincipal || 0
+                        );
+                        const collected = Number(loanAppForm.collectedAmount || 0);
+                        if (!loanAppForm.collectedAmount.trim() || collected <= 0) {
+                          return "Leave blank or 0 if no installments collected yet. Remaining amount collects via standard Collections.";
+                        }
+                        if (totalTarget > 0 && collected > totalTarget) {
+                          return `Exceeds total repayment (₹${totalTarget.toLocaleString("en-IN", { minimumFractionDigits: 2 })}).`;
+                        }
+                        if (totalTarget > 0 && Math.abs(collected - totalTarget) < 0.005) {
+                          return "Full amount repaid — loan tenure will be recorded as COMPLETED (CLOSED).";
+                        }
+                        const rem = Math.max(0, totalTarget - collected);
+                        return `Remaining ₹${rem.toLocaleString("en-IN", { minimumFractionDigits: 2 })} will be collected normally through the application.`;
+                      })()}
                     />
 
                     <Button type="submit" disabled={submitting} className="w-full">
-                      {submitting ? "Submitting..." : "Create Historical Loan Application"}
+                      {submitting
+                        ? "Digitizing..."
+                        : Number(loanAppForm.collectedAmount || 0) > 0 &&
+                          Number(
+                            loanAppForm.totalRepaymentAmount || loanAppForm.requestedPrincipal || 0
+                          ) > 0 &&
+                          Math.abs(
+                            Number(loanAppForm.collectedAmount || 0) -
+                              Number(
+                                loanAppForm.totalRepaymentAmount ||
+                                  loanAppForm.requestedPrincipal ||
+                                  0
+                              )
+                          ) < 0.005
+                        ? "Record Completed Loan"
+                        : "Create & Activate Ongoing Loan"}
                     </Button>
                   </form>
                 </CardContent>
@@ -1158,12 +1203,12 @@ export function BackdatedEntriesClient({
 
           {/* TAB 3: EXPENSES */}
           {activeTab === "expenses" && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="max-w-2xl">
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Record Backdated Expense</CardTitle>
                   <CardDescription>
-                    Enter historical operating expenses with their original bill date.
+                    Super Admin direct entry — immediately posts a balanced expense voucher to the accounting books (Daybook, Cashbook, Daily Sheet, and Ledger) using the selected Expense Date.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -1259,74 +1304,7 @@ export function BackdatedEntriesClient({
                     />
 
                     <Button type="submit" disabled={submitting} className="w-full">
-                      {submitting ? "Saving..." : "Record Backdated Expense"}
-                    </Button>
-                  </form>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Pay &amp; Post Approved Expense (Backdated)</CardTitle>
-                  <CardDescription>
-                    Post cash/bank payout for an approved expense using its historical payment date.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={handlePayExpense} className="space-y-4">
-                    <Select
-                      label="Approved Expense Voucher *"
-                      required
-                      value={payExpenseForm.expenseId}
-                      onChange={(e) => {
-                        const exp = approvedExpenses.find((x) => x.id === e.target.value);
-                        setPayExpenseForm({
-                          ...payExpenseForm,
-                          expenseId: e.target.value,
-                          amount: exp?.amount || "",
-                          businessDate: exp?.expenseDate || defaultDate,
-                        });
-                      }}
-                    >
-                      {approvedExpenses.length === 0 && <option value="">No approved expenses awaiting payout</option>}
-                      {approvedExpenses.map((exp) => (
-                        <option key={exp.id} value={exp.id}>
-                          {exp.voucherNumber} — {exp.payee} (₹{Number(exp.amount).toFixed(2)} • {exp.expenseDate})
-                        </option>
-                      ))}
-                    </Select>
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <Input
-                        label="Posting / Payment Date *"
-                        type="date"
-                        required
-                        value={payExpenseForm.businessDate}
-                        onChange={(e) => setPayExpenseForm({ ...payExpenseForm, businessDate: e.target.value })}
-                      />
-                      <Input
-                        label="Amount (₹) *"
-                        type="number"
-                        step="0.01"
-                        required
-                        value={payExpenseForm.amount}
-                        onChange={(e) => setPayExpenseForm({ ...payExpenseForm, amount: e.target.value })}
-                      />
-                    </div>
-
-                    <Input
-                      label="Payment Reference *"
-                      required
-                      value={payExpenseForm.paymentReference}
-                      onChange={(e) => setPayExpenseForm({ ...payExpenseForm, paymentReference: e.target.value })}
-                    />
-
-                    <Button
-                      type="submit"
-                      disabled={submitting || !payExpenseForm.expenseId}
-                      className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"
-                    >
-                      {submitting ? "Posting..." : "Post Backdated Expense Payment"}
+                      {submitting ? "Posting to Accounting..." : "Record Backdated Expense"}
                     </Button>
                   </form>
                 </CardContent>
@@ -1338,26 +1316,40 @@ export function BackdatedEntriesClient({
           {activeTab === "savings-open" && (
             <Card className="max-w-2xl">
               <CardHeader>
-                <CardTitle className="text-base">Open Savings Account with Optional Historical Balance</CardTitle>
+                <CardTitle className="text-base">Open Savings Account with Optional Initial Deposit</CardTitle>
                 <CardDescription>
-                  Create a previous savings account and optionally post its opening balance deposit on its historical date.
+                  Super Admin direct entry — limit one savings account per customer. Supporting documents and initial deposit are both optional.
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <form onSubmit={handleOpenSavings} className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Select
-                      label="Customer *"
-                      required
-                      value={savingsOpenForm.customerId}
-                      onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, customerId: e.target.value })}
-                    >
-                      {customers.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.fullName} ({c.customerCode})
-                        </option>
-                      ))}
-                    </Select>
+                    <div>
+                      <Select
+                        label="Customer *"
+                        required
+                        value={savingsOpenForm.customerId}
+                        onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, customerId: e.target.value })}
+                      >
+                        {!firstEligibleSavingsCustomerId && (
+                          <option value="">No eligible customers available</option>
+                        )}
+                        {customers.map((c) => {
+                          const existingAcc = existingSavingsByCustomerId.get(c.id);
+                          return (
+                            <option key={c.id} value={c.id} disabled={Boolean(existingAcc)}>
+                              {c.fullName} ({c.customerCode})
+                              {existingAcc ? ` — Already has ${existingAcc}` : ""}
+                            </option>
+                          );
+                        })}
+                      </Select>
+                      {!firstEligibleSavingsCustomerId && (
+                        <p className="text-[11px] text-amber-600 mt-1">
+                          All listed customers already have a savings account (limit: one per customer).
+                        </p>
+                      )}
+                    </div>
                     <Input
                       label="Account Number *"
                       required
@@ -1366,7 +1358,7 @@ export function BackdatedEntriesClient({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <Input
                       label="Product Name *"
                       required
@@ -1374,15 +1366,7 @@ export function BackdatedEntriesClient({
                       onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, productName: e.target.value })}
                     />
                     <Input
-                      label="Min Balance (₹)"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={savingsOpenForm.minBalance}
-                      onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, minBalance: e.target.value })}
-                    />
-                    <Input
-                      label="Interest Rate (%)"
+                      label="Annual Interest Rate (%)"
                       type="number"
                       step="0.01"
                       min="0"
@@ -1391,7 +1375,7 @@ export function BackdatedEntriesClient({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
                     <Input
                       label="Opening Date *"
                       type="date"
@@ -1400,17 +1384,30 @@ export function BackdatedEntriesClient({
                       onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, openingDate: e.target.value })}
                     />
                     <Input
-                      label="Initial Balance Deposit (₹)"
+                      label="Initial Deposit (₹) (Optional)"
                       type="number"
                       step="0.01"
                       min="0"
-                      placeholder="Optional"
+                      placeholder="0.00"
                       value={savingsOpenForm.initialDeposit}
                       onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, initialDeposit: e.target.value })}
                     />
                   </div>
 
-                  <Button type="submit" disabled={submitting} className="w-full">
+                  <div className="pt-2 border-t border-slate-100">
+                    <DocumentUploader
+                      files={savingsOpenFiles}
+                      onChange={setSavingsOpenFiles}
+                      label="Attach Account Opening & Supporting Documents (Optional)"
+                      helperText="Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 400kb per document."
+                    />
+                  </div>
+
+                  <Button
+                    type="submit"
+                    disabled={submitting || !firstEligibleSavingsCustomerId}
+                    className="w-full"
+                  >
                     {submitting ? "Creating..." : "Open Savings Account"}
                   </Button>
                 </form>
@@ -1566,11 +1563,49 @@ export function BackdatedEntriesClient({
               <CardHeader>
                 <CardTitle className="text-base">Open Backdated RD / FD Account</CardTitle>
                 <CardDescription>
-                  Register previous Fixed Deposit (FD) or Recurring Deposit (RD) certificates using their original start date.
+                  Aligned with current FD &amp; RD account opening rules. For FD, enter Capital and Maturity Amount directly (no interest rate % needed). For RD, installments and maturity projection follow the RD scheme.
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <form onSubmit={handleOpenTermDeposit} className="space-y-4">
+                  {/* Deposit Type Toggle */}
+                  <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+                    {(["FD", "RD"] as const).map((type) => {
+                      const active = tdOpenForm.depositType === type;
+                      return (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => {
+                            const nextProd = type === "FD" ? fdProducts[0] : rdProducts[0];
+                            const nextMonths = String(nextProd?.termMonths || 12);
+                            setTdOpenForm((f) => ({
+                              ...f,
+                              depositType: type,
+                              productId: nextProd?.id || "",
+                              accountNumber: makeRef(type),
+                              principal: "",
+                              maturityAmount: "",
+                              termMonths: nextMonths,
+                              interestRate: type === "RD" ? nextProd?.interestRate || "7.0000" : "0.0000",
+                              maturityDate: addMonthsIso(
+                                f.depositDate,
+                                Math.max(1, parseInt(nextMonths, 10) || 12)
+                              ),
+                            }));
+                          }}
+                          className={`py-2 px-3 rounded-md text-xs font-bold transition ${
+                            active
+                              ? "bg-white text-blue-700 shadow-sm"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          {type === "FD" ? "FD — Fixed Deposit" : "RD — Recurring Deposit"}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <Select
                       label="Customer *"
@@ -1584,96 +1619,179 @@ export function BackdatedEntriesClient({
                         </option>
                       ))}
                     </Select>
-                    <Select
-                      label="FD / RD Product *"
-                      required
-                      value={tdOpenForm.productId}
-                      onChange={(e) => {
-                        const prod = depositProducts.find((p) => p.id === e.target.value);
-                        setTdOpenForm({
-                          ...tdOpenForm,
-                          productId: e.target.value,
-                          accountNumber: makeRef(prod?.productType === "RD" ? "RD" : "FD"),
-                          termMonths: String(prod?.termMonths || 12),
-                          interestRate: prod?.interestRate || "",
-                          principal: prod?.minPrincipal || "",
-                        });
-                      }}
-                    >
-                      {depositProducts.length === 0 && <option value="">No active FD/RD products</option>}
-                      {depositProducts.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          [{p.productType}] {p.name} ({p.interestRate}% • {p.termMonths} Mo)
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <Input
                       label="Account / Certificate # *"
                       required
                       value={tdOpenForm.accountNumber}
                       onChange={(e) => setTdOpenForm({ ...tdOpenForm, accountNumber: e.target.value })}
                     />
-                    <Input
-                      label={selectedTdProduct?.productType === "RD" ? "Installment Amount (₹) *" : "Principal Amount (₹) *"}
-                      type="number"
-                      step="0.01"
-                      min="1"
-                      required
-                      value={tdOpenForm.principal}
-                      onChange={(e) => setTdOpenForm({ ...tdOpenForm, principal: e.target.value })}
-                    />
-                    <Input
-                      label="Interest Rate (%)"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={tdOpenForm.interestRate}
-                      onChange={(e) => setTdOpenForm({ ...tdOpenForm, interestRate: e.target.value })}
-                    />
                   </div>
+
+                  {tdOpenForm.depositType === "RD" && (
+                    <Select
+                      label="RD Scheme *"
+                      required
+                      value={tdOpenForm.productId}
+                      onChange={(e) => {
+                        const prod = rdProducts.find((p) => p.id === e.target.value);
+                        const nextMonths = String(prod?.termMonths || tdOpenForm.termMonths || 12);
+                        setTdOpenForm({
+                          ...tdOpenForm,
+                          productId: e.target.value,
+                          termMonths: nextMonths,
+                          interestRate: prod?.interestRate || "7.0000",
+                          maturityDate: addMonthsIso(
+                            tdOpenForm.depositDate,
+                            Math.max(1, parseInt(nextMonths, 10) || 12)
+                          ),
+                        });
+                      }}
+                    >
+                      {rdProducts.length === 0 && <option value="">No active RD schemes configured</option>}
+                      {rdProducts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.interestRate}% • {p.termMonths} Mo)
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+
+                  {tdOpenForm.depositType === "FD" ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <Input
+                        label="Capital Amount (₹) *"
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        required
+                        placeholder="e.g. 50000"
+                        value={tdOpenForm.principal}
+                        onChange={(e) => setTdOpenForm({ ...tdOpenForm, principal: e.target.value })}
+                      />
+                      <Input
+                        label="Maturity Amount (₹) *"
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        required
+                        placeholder="e.g. 56000"
+                        value={tdOpenForm.maturityAmount}
+                        onChange={(e) => setTdOpenForm({ ...tdOpenForm, maturityAmount: e.target.value })}
+                      />
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <Input
+                        label="Monthly Installment (₹) *"
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        required
+                        placeholder="e.g. 1000"
+                        value={tdOpenForm.principal}
+                        onChange={(e) => setTdOpenForm({ ...tdOpenForm, principal: e.target.value })}
+                      />
+                      <Input
+                        label="Scheme Interest Rate (%)"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={tdOpenForm.interestRate}
+                        onChange={(e) => setTdOpenForm({ ...tdOpenForm, interestRate: e.target.value })}
+                      />
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <Input
-                      label="Start / Deposit Date *"
+                      label={tdOpenForm.depositType === "FD" ? "Deposit / Start Date *" : "Start Date *"}
                       type="date"
                       required
                       value={tdOpenForm.depositDate}
-                      onChange={(e) => setTdOpenForm({ ...tdOpenForm, depositDate: e.target.value })}
+                      onChange={(e) => {
+                        const nextDate = e.target.value;
+                        setTdOpenForm({
+                          ...tdOpenForm,
+                          depositDate: nextDate,
+                          maturityDate: addMonthsIso(
+                            nextDate,
+                            Math.max(1, parseInt(tdOpenForm.termMonths || "12", 10) || 12)
+                          ),
+                        });
+                      }}
                     />
                     <Input
-                      label="Term (Months) *"
+                      label="Time Period (Months) *"
                       type="number"
                       min="1"
                       max="240"
                       required
                       value={tdOpenForm.termMonths}
-                      onChange={(e) => setTdOpenForm({ ...tdOpenForm, termMonths: e.target.value })}
+                      onChange={(e) => {
+                        const nextMonths = e.target.value;
+                        setTdOpenForm({
+                          ...tdOpenForm,
+                          termMonths: nextMonths,
+                          maturityDate: addMonthsIso(
+                            tdOpenForm.depositDate,
+                            Math.max(1, parseInt(nextMonths || "12", 10) || 12)
+                          ),
+                        });
+                      }}
                     />
-                    <Input
-                      label="Maturity Date (Auto)"
-                      disabled
-                      value={computedTdMaturityDate}
-                    />
+                    {tdOpenForm.depositType === "FD" ? (
+                      <Input
+                        label="Maturity Date *"
+                        type="date"
+                        required
+                        value={tdOpenForm.maturityDate}
+                        onChange={(e) => setTdOpenForm({ ...tdOpenForm, maturityDate: e.target.value })}
+                      />
+                    ) : (
+                      <Input
+                        label="Maturity Date (Auto)"
+                        disabled
+                        value={computedTdMaturityDate}
+                      />
+                    )}
                   </div>
+
+                  {tdOpenForm.depositType === "RD" && rdProjectedSummary && (
+                    <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900 grid grid-cols-3 gap-2">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-blue-700 block">Total Deposits</span>
+                        <span className="font-mono font-bold">₹{Number(rdProjectedSummary.totalDeposit).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-blue-700 block">Est. Interest ({rdProjectedSummary.rate}%)</span>
+                        <span className="font-mono font-bold">₹{Number(rdProjectedSummary.estInterest).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-blue-700 block">Projected Maturity</span>
+                        <span className="font-mono font-bold text-emerald-700">₹{Number(rdProjectedSummary.projectedMaturity).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <Input
-                      label="Nominee Name"
+                      label="Nominee Name (Optional)"
                       value={tdOpenForm.nomineeName}
                       onChange={(e) => setTdOpenForm({ ...tdOpenForm, nomineeName: e.target.value })}
                     />
                     <Input
-                      label="Nominee Relation"
+                      label="Nominee Relation (Optional)"
                       value={tdOpenForm.nomineeRelation}
                       onChange={(e) => setTdOpenForm({ ...tdOpenForm, nomineeRelation: e.target.value })}
                     />
                   </div>
 
-                  <Button type="submit" disabled={submitting || !tdOpenForm.productId} className="w-full">
-                    {submitting ? "Opening..." : `Open Backdated ${selectedTdProduct?.productType || "TD"} Account`}
+                  <Button
+                    type="submit"
+                    disabled={submitting || (tdOpenForm.depositType === "RD" && rdProducts.length === 0)}
+                    className="w-full"
+                  >
+                    {submitting ? "Opening..." : `Open Backdated ${tdOpenForm.depositType} Account`}
                   </Button>
                 </form>
               </CardContent>

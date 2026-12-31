@@ -1,5 +1,5 @@
 import React from "react";
-import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, requireAnyPermission } from "@/lib/permissions/auth-guard";
 import { prisma } from "@/lib/db/prisma";
 import {
   getDepositProducts,
@@ -15,7 +15,18 @@ export default async function DepositsPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
-  requirePermission(user, "deposit.product.manage");
+  requireAnyPermission(
+    user,
+    "deposit.product.manage",
+    "deposit.interest.post",
+    "savings.account.view",
+    "savings.account.create",
+    "savings.account.manage",
+    "savings.deposit.create",
+    "savings.transaction.verify",
+    "savings.withdrawal.approve",
+    "savings.reports.view"
+  );
 
   const [products, accountsResult, savingsAccountsResult, customersResult, cashAccounts, companySettings] =
     await Promise.all([

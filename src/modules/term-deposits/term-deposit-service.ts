@@ -8,9 +8,22 @@ import {
   ValidationError,
 } from "@/lib/errors/app-error";
 import {
+  requireAnyPermission,
   requireOrganizationScope,
   requirePermission,
 } from "@/lib/permissions/auth-guard";
+
+const DEPOSIT_READ_PERMISSIONS = [
+  "deposit.product.manage",
+  "deposit.interest.post",
+  "savings.account.view",
+  "savings.account.create",
+  "savings.account.manage",
+  "savings.deposit.create",
+  "savings.transaction.verify",
+  "savings.withdrawal.approve",
+  "savings.reports.view",
+] as const;
 import { AuthenticatedUser } from "@/lib/permissions/types";
 import {
   postJournalEntry,
@@ -219,7 +232,7 @@ export async function getDepositProducts(
   caller: AuthenticatedUser,
   options: { productType?: "FD" | "RD"; status?: string } = {}
 ) {
-  requirePermission(caller, "deposit.product.manage");
+  requireAnyPermission(caller, ...DEPOSIT_READ_PERMISSIONS);
 
   // Check if organization has any FD or RD products; if missing, seed standard defaults
   const [fdCount, rdCount] = await Promise.all([
@@ -391,9 +404,15 @@ export async function openTermDepositAccount(
         throw new NotFoundError("CashAccount", payload.cashAccountId);
       }
     } else {
-      cashAccount = await tx.cashAccount.findFirst({
-        where: { organizationId: payload.organizationId, isActive: true },
-      });
+      cashAccount =
+        (await tx.cashAccount.findFirst({
+          where: { organizationId: payload.organizationId, isActive: true, accountType: "CASH" },
+          orderBy: { createdAt: "asc" },
+        })) ||
+        (await tx.cashAccount.findFirst({
+          where: { organizationId: payload.organizationId, isActive: true },
+          orderBy: { createdAt: "asc" },
+        }));
     }
 
     if (cashAccount) {
@@ -410,6 +429,7 @@ export async function openTermDepositAccount(
       const journalLines: JournalLineInput[] = [
         {
           accountId: cashAccount.chartOfAccountId,
+          cashAccountId: cashAccount.id,
           debit: principal,
           credit: 0,
           narration: `Initial deposit for ${product.productType} account ${payload.accountNumber} (${customer.fullName})`,
@@ -1239,7 +1259,7 @@ export async function getTermDepositAccounts(
     offset?: number;
   } = {}
 ) {
-  requirePermission(caller, "deposit.product.manage");
+  requireAnyPermission(caller, ...DEPOSIT_READ_PERMISSIONS);
 
   const where: Record<string, unknown> = {
     organizationId: caller.organizationId,
@@ -1282,7 +1302,7 @@ export async function getTermDepositAccounts(
  * Retrieves term deposit account details including installments and interest postings.
  */
 export async function getTermDepositAccountById(caller: AuthenticatedUser, accountId: string) {
-  requirePermission(caller, "deposit.product.manage");
+  requireAnyPermission(caller, ...DEPOSIT_READ_PERMISSIONS);
 
   const account = await prisma.termDepositAccount.findUnique({
     where: { id: accountId },

@@ -141,7 +141,6 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
         children: [
           { href: "/expenses", label: "Expenses", icon: FileText },
           { href: "/accounting", label: "Accounting & Ledger", icon: BookOpen },
-          { href: "/backdated-entries", label: "Backdated Entries", icon: CalendarClock },
         ],
       },
       { type: "link", href: "/reports", label: "Reports & KPIs", icon: BarChart3 },
@@ -153,6 +152,7 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
               label: "Administration",
               icon: ShieldCheck,
               children: [
+                { href: "/backdated-entries", label: "Backdated Entries", icon: CalendarClock },
                 { href: "/admin/users", label: "Staff Directory", icon: ShieldAlert },
                 { href: "/admin/permissions", label: "Staff Permissions", icon: KeyRound },
                 { href: "/settings", label: "System Settings", icon: Settings },
