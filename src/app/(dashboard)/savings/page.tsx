@@ -1,7 +1,7 @@
 import React from "react";
-import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, hasPermission, requireAnyPermission } from "@/lib/permissions/auth-guard";
 import { prisma } from "@/lib/db/prisma";
-import { getSavingsAccounts } from "@/modules/savings/savings-service";
+import { getSavingsAccounts, getPendingSavingsApprovals } from "@/modules/savings/savings-service";
 import { getCustomers } from "@/modules/customers/customer-service";
 import { SavingsClient } from "./SavingsClient";
 import Decimal from "decimal.js";
@@ -10,9 +10,9 @@ export default async function SavingsPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
-  requirePermission(user, "savings.account.manage");
+  requireAnyPermission(user, "savings.account.view", "savings.account.manage");
 
-  const [accountsResult, customersResult, cashAccounts] = await Promise.all([
+  const [accountsResult, customersResult, cashAccounts, pendingApprovals] = await Promise.all([
     getSavingsAccounts(user, { limit: 100 }),
     getCustomers(user, { pageSize: 100 }),
     prisma.cashAccount.findMany({
@@ -25,6 +25,7 @@ export default async function SavingsPage() {
         balance: true,
       },
     }),
+    getPendingSavingsApprovals(user),
   ]);
 
   // Aggregate metrics
@@ -55,6 +56,7 @@ export default async function SavingsPage() {
   const serializedAccounts = JSON.parse(JSON.stringify(accountsResult.items));
   const serializedCustomers = JSON.parse(JSON.stringify(customersResult.items));
   const serializedCashAccounts = JSON.parse(JSON.stringify(cashAccounts));
+  const serializedPendingApprovals = JSON.parse(JSON.stringify(pendingApprovals));
 
   return (
     <SavingsClient
@@ -63,6 +65,14 @@ export default async function SavingsPage() {
       customers={serializedCustomers}
       cashAccounts={serializedCashAccounts}
       currentUserRole={user.roles[0]}
+      currentUserId={user.userId}
+      isAdmin={user.isSuperAdmin || user.isOrgAdmin}
+      canVerifyDeposits={
+        hasPermission(user, "savings.transaction.verify") ||
+        hasPermission(user, "savings.account.manage")
+      }
+      canApproveWithdrawals={hasPermission(user, "savings.withdrawal.approve")}
+      pendingApprovals={serializedPendingApprovals}
     />
   );
 }

@@ -1,13 +1,14 @@
 "use client";
 
 import React, { useState } from "react";
-import { Download, AlertTriangle, Filter, Calendar } from "lucide-react";
+import { Download, AlertTriangle, Filter } from "lucide-react";
 
 export interface CashbookDailyRecord {
   date: string;
   opening: string;
   advance: string;
   repayment: string;
+  savingsDeposit: string;
   rd: string;
   fd: string;
   bankTransferReceived: string;
@@ -29,6 +30,7 @@ export interface CashbookSummaryRow {
   opening: string;
   advance: string;
   repayment: string;
+  savingsDeposit: string;
   rd: string;
   fd: string;
   bankTransferReceived: string;
@@ -83,15 +85,12 @@ interface CashbookClientProps {
 
 export default function CashbookClient({
   data,
-  cashAccounts,
-  selectedCashAccountId,
   startDate,
   endDate,
   earliestDate,
 }: CashbookClientProps) {
   const [filterStartDate, setFilterStartDate] = useState(startDate);
   const [filterEndDate, setFilterEndDate] = useState(endDate);
-  const [filterAccountId, setFilterAccountId] = useState(selectedCashAccountId);
 
   const formatCurrency = (val: string | number, isBalance = false): string => {
     const num = typeof val === "string" ? parseFloat(val) : val;
@@ -111,14 +110,13 @@ export default function CashbookClient({
       "Opening",
       "Advance",
       "Repayment",
+      "Savings Deposit",
       "RD",
       "FD",
-      "Bank Transfer (Received)",
       "Loan",
       "Miscellaneous (Received)",
       "Total Received",
       "Savings Withdrawal",
-      "Bank Transfer (Payment)",
       "Loan Payment",
       "Expenses",
       "Miscellaneous (Payment)",
@@ -131,14 +129,13 @@ export default function CashbookClient({
       r.opening,
       r.advance,
       r.repayment,
+      r.savingsDeposit,
       r.rd,
       r.fd,
-      r.bankTransferReceived,
       r.loanReceived,
       r.miscellaneousReceived,
       r.totalReceived,
       r.savingsWithdrawal,
-      r.bankTransferPayment,
       r.loanPayment,
       r.expenses,
       r.miscellaneousPayment,
@@ -153,14 +150,13 @@ export default function CashbookClient({
       s.opening,
       s.advance,
       s.repayment,
+      s.savingsDeposit,
       s.rd,
       s.fd,
-      s.bankTransferReceived,
       s.loanReceived,
       s.miscellaneousReceived,
       s.totalReceived,
       s.savingsWithdrawal,
-      s.bankTransferPayment,
       s.loanPayment,
       s.expenses,
       s.miscellaneousPayment,
@@ -177,7 +173,7 @@ export default function CashbookClient({
     link.setAttribute("href", encodedUri);
     link.setAttribute(
       "download",
-      `cashbook_${data.cashAccount.code}_${data.period.startDate}_to_${data.period.endDate}.csv`
+      `cashbook_${data.period.startDate}_to_${data.period.endDate}.csv`
     );
     document.body.appendChild(link);
     link.click();
@@ -196,26 +192,7 @@ export default function CashbookClient({
           className="flex flex-wrap items-center gap-3 text-xs"
         >
           <input type="hidden" name="tab" value="cashbook" />
-
-          {/* Account Selector */}
-          <div className="flex items-center gap-1.5">
-            <label htmlFor="cashAccountId" className="font-semibold text-slate-700">
-              Account:
-            </label>
-            <select
-              id="cashAccountId"
-              name="cashAccountId"
-              value={filterAccountId}
-              onChange={(e) => setFilterAccountId(e.target.value)}
-              className="border border-slate-300 rounded px-2.5 py-1.5 bg-white text-slate-800 font-medium focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
-            >
-              {cashAccounts.map((ca) => (
-                <option key={ca.id} value={ca.id}>
-                  {ca.code} - {ca.name} ({ca.accountType})
-                </option>
-              ))}
-            </select>
-          </div>
+          <input type="hidden" name="cashAccountId" value="ALL" />
 
           {/* Starting Date */}
           <div className="flex items-center gap-1.5">
@@ -261,7 +238,7 @@ export default function CashbookClient({
           <button
             type="button"
             onClick={() => {
-              window.location.href = `/accounting?tab=cashbook&cashAccountId=${filterAccountId}&startDate=${earliestDate}&endDate=${new Date().toISOString().slice(0, 10)}`;
+              window.location.href = `/accounting?tab=cashbook&cashAccountId=ALL&startDate=${earliestDate}&endDate=${new Date().toISOString().slice(0, 10)}`;
             }}
             className="px-2.5 py-1 border border-slate-200 rounded text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
           >
@@ -315,7 +292,7 @@ export default function CashbookClient({
                 RECEIVED
               </th>
               <th
-                colSpan={6}
+                colSpan={5}
                 className="bg-rose-100/90 text-rose-950 font-bold border-r border-b border-rose-300 px-3 py-1.5 text-center uppercase tracking-wider text-[11px]"
               >
                 PAYMENT
@@ -328,7 +305,7 @@ export default function CashbookClient({
               </th>
             </tr>
 
-            {/* Sub-Header Row: 17 Columns */}
+            {/* Sub-Header Row: 16 Columns */}
             <tr className="border-b border-slate-300 text-[11px] bg-slate-50">
               {/* Received Columns */}
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[90px]">
@@ -337,14 +314,14 @@ export default function CashbookClient({
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[95px]">
                 Repayment
               </th>
+              <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[115px]">
+                Savings Deposit
+              </th>
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[85px]">
                 RD
               </th>
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[85px]">
                 FD
-              </th>
-              <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[130px]">
-                Bank Transfer (Received)
               </th>
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[85px]">
                 Loan
@@ -359,9 +336,6 @@ export default function CashbookClient({
               {/* Payment Columns */}
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[115px]">
                 Savings Withdrawal
-              </th>
-              <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[130px]">
-                Bank Transfer (Payment)
               </th>
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[95px]">
                 Loan Payment
@@ -382,7 +356,7 @@ export default function CashbookClient({
           <tbody className="divide-y divide-slate-200">
             {data.dailyRecords.length === 0 ? (
               <tr>
-                <td colSpan={17} className="px-4 py-8 text-center text-slate-500">
+                <td colSpan={16} className="px-4 py-8 text-center text-slate-500">
                   No records found for the selected date range.
                 </td>
               </tr>
@@ -422,13 +396,13 @@ export default function CashbookClient({
                       {formatCurrency(r.repayment)}
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
+                      {formatCurrency(r.savingsDeposit)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
                       {formatCurrency(r.rd)}
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
                       {formatCurrency(r.fd)}
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
-                      {formatCurrency(r.bankTransferReceived)}
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
                       {formatCurrency(r.loanReceived)}
@@ -442,12 +416,9 @@ export default function CashbookClient({
                       {formatCurrency(r.totalReceived)}
                     </td>
 
-                    {/* 11-15. Payment Categories */}
+                    {/* 11-14. Payment Categories */}
                     <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
                       {formatCurrency(r.savingsWithdrawal)}
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
-                      {formatCurrency(r.bankTransferPayment)}
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
                       {formatCurrency(r.loanPayment)}
@@ -501,13 +472,13 @@ export default function CashbookClient({
                 {formatCurrency(data.summaryRow.repayment)}
               </td>
               <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
+                {formatCurrency(data.summaryRow.savingsDeposit)}
+              </td>
+              <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
                 {formatCurrency(data.summaryRow.rd)}
               </td>
               <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
                 {formatCurrency(data.summaryRow.fd)}
-              </td>
-              <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
-                {formatCurrency(data.summaryRow.bankTransferReceived)}
               </td>
               <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
                 {formatCurrency(data.summaryRow.loanReceived)}
@@ -524,9 +495,6 @@ export default function CashbookClient({
               {/* Payment Categories Sums */}
               <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
                 {formatCurrency(data.summaryRow.savingsWithdrawal)}
-              </td>
-              <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
-                {formatCurrency(data.summaryRow.bankTransferPayment)}
               </td>
               <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
                 {formatCurrency(data.summaryRow.loanPayment)}

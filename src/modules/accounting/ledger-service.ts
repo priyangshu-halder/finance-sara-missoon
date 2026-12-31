@@ -81,7 +81,7 @@ export interface DaybookDateGroup {
 
 export interface CashbookFilter {
   organizationId: string;
-  cashAccountId: string;
+  cashAccountId?: string;
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   page?: number;
@@ -93,6 +93,7 @@ export interface CashbookDailyRecord {
   opening: string;
   advance: string;
   repayment: string;
+  savingsDeposit: string;
   rd: string;
   fd: string;
   bankTransferReceived: string;
@@ -114,6 +115,7 @@ export interface CashbookSummaryRow {
   opening: string;
   advance: string;
   repayment: string;
+  savingsDeposit: string;
   rd: string;
   fd: string;
   bankTransferReceived: string;
@@ -148,6 +150,7 @@ export interface DailySheetReceivedSection {
   opening: string;
   advance: string;
   repayment: string;
+  savingsDeposit: string;
   rd: string;
   fd: string;
   bankTransfer: string;
@@ -459,8 +462,9 @@ export async function getEarliestCashbookDate(
   requireOrganizationScope(caller, organizationId);
   requirePermission(caller, "accounting.ledger.read");
 
+  const isUnified = !cashAccountId || cashAccountId === "ALL";
   let chartOfAccountId: string | undefined;
-  if (cashAccountId) {
+  if (!isUnified && cashAccountId) {
     const ca = await prisma.cashAccount.findUnique({
       where: { id: cashAccountId },
       select: { chartOfAccountId: true },
@@ -472,7 +476,7 @@ export async function getEarliestCashbookDate(
     prisma.dailyCashRecord.findFirst({
       where: {
         organizationId,
-        ...(cashAccountId ? { cashAccountId } : {}),
+        ...(!isUnified && cashAccountId ? { cashAccountId } : {}),
       },
       orderBy: { businessDate: "asc" },
       select: { businessDate: true },
@@ -619,6 +623,7 @@ export async function calculateOpeningBalanceAsOfDate(
 export interface ClassifiedEntriesResult {
   advance: Decimal;
   repayment: Decimal;
+  savingsDeposit: Decimal;
   rd: Decimal;
   fd: Decimal;
   bankTransferReceived: Decimal;
@@ -659,12 +664,13 @@ export function classifyEntriesForAccount(
       };
     }>
   >,
-  cashChartOfAccountId: string,
+  cashChartOfAccountId: string | Set<string>,
   allCashChartOfAccountIds: Set<string>,
   collectTransactions = false
 ): ClassifiedEntriesResult {
   let advance = new Decimal(0);
   let repayment = new Decimal(0);
+  let savingsDeposit = new Decimal(0);
   let rd = new Decimal(0);
   let fd = new Decimal(0);
   let bankTransferReceived = new Decimal(0);
@@ -705,8 +711,17 @@ export function classifyEntriesForAccount(
       }
     }
 
-    const cashLines = entry.lines.filter((l) => l.accountId === cashChartOfAccountId);
-    const otherLines = entry.lines.filter((l) => l.accountId !== cashChartOfAccountId);
+    const isUnifiedTarget = typeof cashChartOfAccountId !== "string";
+    const isTargetCashLine = (accountId: string) =>
+      isUnifiedTarget ? cashChartOfAccountId.has(accountId) : accountId === cashChartOfAccountId;
+
+    const cashLines = entry.lines.filter((l) => isTargetCashLine(l.accountId));
+    const otherLines = entry.lines.filter((l) => !isTargetCashLine(l.accountId));
+
+    // In unified single-account mode, internal transfers between legacy cash/bank accounts net to 0
+    if (isUnifiedTarget && otherLines.length === 0) {
+      continue;
+    }
 
     for (const cLine of cashLines) {
       const debitAmt = toDecimal(cLine.debit);
@@ -754,6 +769,12 @@ export function classifyEntriesForAccount(
             ) {
               repayment = repayment.plus(lineAmt);
               cat = "Repayment";
+            } else if (
+              oLine.account.code === "2001" ||
+              (entry.sourceModule === "SAVINGS" && entry.sourceType === "SAVINGS_DEPOSIT")
+            ) {
+              savingsDeposit = savingsDeposit.plus(lineAmt);
+              cat = "Savings Deposit";
             } else if (
               oLine.account.code === "2002" ||
               (entry.sourceModule === "TERM_DEPOSITS" &&
@@ -887,6 +908,7 @@ export function classifyEntriesForAccount(
 
   const totalReceived = advance
     .plus(repayment)
+    .plus(savingsDeposit)
     .plus(rd)
     .plus(fd)
     .plus(bankTransferReceived)
@@ -902,6 +924,7 @@ export function classifyEntriesForAccount(
   return {
     advance,
     repayment,
+    savingsDeposit,
     rd,
     fd,
     bankTransferReceived,
@@ -944,30 +967,64 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
     throw new ValidationError("Start date cannot be after end date.");
   }
 
-  const cashAccount = await prisma.cashAccount.findUnique({
-    where: { id: filter.cashAccountId },
-    include: { chartOfAccount: true },
-  });
-
-  if (!cashAccount || cashAccount.organizationId !== filter.organizationId) {
-    throw new NotFoundError("CashAccount", filter.cashAccountId);
-  }
-
-  // 1. Calculate opening balance as of startDate
-  const openingInfo = await calculateOpeningBalanceAsOfDate(
-    filter.organizationId,
-    cashAccount.id,
-    cashAccount.chartOfAccountId,
-    filter.startDate
-  );
-  const initialOpening = openingInfo.openingBalance;
-
-  // 2. Fetch all org cash accounts to correctly detect internal transfers
+  // 1. Fetch all active org cash/bank accounts
   const orgCashAccounts = await prisma.cashAccount.findMany({
     where: { organizationId: filter.organizationId, isActive: true },
-    select: { chartOfAccountId: true },
+    include: { chartOfAccount: true },
+    orderBy: [{ accountType: "desc" }, { code: "asc" }],
   });
   const allCashChartOfAccountIds = new Set(orgCashAccounts.map((c) => c.chartOfAccountId));
+
+  const isUnifiedMode = !filter.cashAccountId || filter.cashAccountId === "ALL";
+  let cashAccount = orgCashAccounts.find((c) => c.accountType === "CASH") || orgCashAccounts[0] || null;
+
+  if (!isUnifiedMode && filter.cashAccountId) {
+    const specific = await prisma.cashAccount.findUnique({
+      where: { id: filter.cashAccountId },
+      include: { chartOfAccount: true },
+    });
+
+    if (!specific || specific.organizationId !== filter.organizationId) {
+      throw new NotFoundError("CashAccount", filter.cashAccountId);
+    }
+    cashAccount = specific;
+  }
+
+  if (!cashAccount) {
+    throw new NotFoundError("CashAccount", "primary cash account");
+  }
+
+  const targetCoaIds = isUnifiedMode
+    ? allCashChartOfAccountIds
+    : new Set([cashAccount.chartOfAccountId]);
+  const targetCoaIdList = Array.from(targetCoaIds);
+
+  // 2. Calculate opening balance as of startDate
+  let initialOpening = new Decimal(0);
+  if (isUnifiedMode) {
+    const prior = await prisma.journalLine.aggregate({
+      where: {
+        accountId: { in: targetCoaIdList },
+        journalEntry: {
+          organizationId: filter.organizationId,
+          businessDate: { lt: filter.startDate },
+          status: { in: ["POSTED", "REVERSED"] },
+        },
+      },
+      _sum: { debit: true, credit: true },
+    });
+    const openDebit = prior._sum.debit ? toDecimal(prior._sum.debit) : new Decimal(0);
+    const openCredit = prior._sum.credit ? toDecimal(prior._sum.credit) : new Decimal(0);
+    initialOpening = openDebit.minus(openCredit);
+  } else {
+    const openingInfo = await calculateOpeningBalanceAsOfDate(
+      filter.organizationId,
+      cashAccount.id,
+      cashAccount.chartOfAccountId,
+      filter.startDate
+    );
+    initialOpening = openingInfo.openingBalance;
+  }
 
   // 3. Fetch all transaction entries in the requested date range
   const periodEntries = await prisma.journalEntry.findMany({
@@ -977,7 +1034,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
       status: { in: ["POSTED", "REVERSED"] },
       lines: {
         some: {
-          accountId: cashAccount.chartOfAccountId,
+          accountId: isUnifiedMode ? { in: targetCoaIdList } : cashAccount.chartOfAccountId,
         },
       },
     },
@@ -1010,6 +1067,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
 
   let sumAdvance = new Decimal(0);
   let sumRepayment = new Decimal(0);
+  let sumSavingsDeposit = new Decimal(0);
   let sumRd = new Decimal(0);
   let sumFd = new Decimal(0);
   let sumBankTransferReceived = new Decimal(0);
@@ -1028,7 +1086,12 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
 
   for (const date of dateList) {
     const entriesOnDate = entriesByDate.get(date) || [];
-    const totals = classifyEntriesForAccount(entriesOnDate, cashAccount.chartOfAccountId, allCashChartOfAccountIds, false);
+    const totals = classifyEntriesForAccount(
+      entriesOnDate,
+      isUnifiedMode ? targetCoaIds : cashAccount.chartOfAccountId,
+      allCashChartOfAccountIds,
+      false
+    );
 
     const dayOpening = runningOpening;
     const dayCashInHand = dayOpening.plus(totals.totalReceived).minus(totals.totalPayment);
@@ -1039,6 +1102,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
       opening: dayOpening.toFixed(2),
       advance: totals.advance.toFixed(2),
       repayment: totals.repayment.toFixed(2),
+      savingsDeposit: totals.savingsDeposit.toFixed(2),
       rd: totals.rd.toFixed(2),
       fd: totals.fd.toFixed(2),
       bankTransferReceived: totals.bankTransferReceived.toFixed(2),
@@ -1058,6 +1122,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
 
     sumAdvance = sumAdvance.plus(totals.advance);
     sumRepayment = sumRepayment.plus(totals.repayment);
+    sumSavingsDeposit = sumSavingsDeposit.plus(totals.savingsDeposit);
     sumRd = sumRd.plus(totals.rd);
     sumFd = sumFd.plus(totals.fd);
     sumBankTransferReceived = sumBankTransferReceived.plus(totals.bankTransferReceived);
@@ -1082,6 +1147,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
     opening: initialOpening.toFixed(2),
     advance: sumAdvance.toFixed(2),
     repayment: sumRepayment.toFixed(2),
+    savingsDeposit: sumSavingsDeposit.toFixed(2),
     rd: sumRd.toFixed(2),
     fd: sumFd.toFixed(2),
     bankTransferReceived: sumBankTransferReceived.toFixed(2),
@@ -1101,7 +1167,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
   // 5. Build legacy items for backward compatibility and flat voucher inspections
   const legacyPeriodLines = await prisma.journalLine.findMany({
     where: {
-      accountId: cashAccount.chartOfAccountId,
+      accountId: isUnifiedMode ? { in: targetCoaIdList } : cashAccount.chartOfAccountId,
       journalEntry: {
         businessDate: { gte: filter.startDate, lte: filter.endDate },
         organizationId: filter.organizationId,
@@ -1191,7 +1257,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
   const cashAccounts = await prisma.cashAccount.findMany({
     where: cashWhere,
     include: { chartOfAccount: true },
-    orderBy: [{ accountType: "asc" }, { code: "asc" }],
+    orderBy: [{ accountType: "desc" }, { code: "asc" }],
   });
 
   const accountSummaries = [];
@@ -1252,8 +1318,9 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     });
   }
 
-  // 2. Determine selected cash account for category-wise daily statement
-  let selectedCashAccount = filter.cashAccountId
+  // 2. Determine selected cash account (or unified pool across all cash/bank accounts)
+  const isUnifiedSheet = filter.cashAccountId === "ALL";
+  let selectedCashAccount = !isUnifiedSheet && filter.cashAccountId
     ? cashAccounts.find((c) => c.id === filter.cashAccountId)
     : cashAccounts.find((c) => c.accountType === "CASH") || cashAccounts[0];
 
@@ -1261,7 +1328,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     selectedCashAccount = cashAccounts[0];
   }
 
-  // 3. Determine opening balance carry-forward for selected cash account
+  // 3. Determine opening balance carry-forward
   let openingBalance = new Decimal(0);
   let isFinalized = false;
   let isInitial = false;
@@ -1272,7 +1339,9 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
   let hasBackdatedDiscrepancy = false;
   let discrepancyVariance: string | null = null;
 
-  if (selectedCashAccount) {
+  if (isUnifiedSheet) {
+    openingBalance = new Decimal(aggregateOpening.toStorageString());
+  } else if (selectedCashAccount) {
     const openingInfo = await calculateOpeningBalanceAsOfDate(
       filter.organizationId,
       selectedCashAccount.id,
@@ -1288,11 +1357,13 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     previousDayDate = openingInfo.previousDayDate;
   }
 
-  // 4. Categorize today's transactions for selected cash account
+  // 4. Categorize today's transactions
   const allCashChartOfAccountIds = new Set(cashAccounts.map((c) => c.chartOfAccountId));
+  const targetSheetCoaIdList = Array.from(allCashChartOfAccountIds);
 
   let advance = new Decimal(0);
   let repayment = new Decimal(0);
+  let savingsDeposit = new Decimal(0);
   let rd = new Decimal(0);
   let fd = new Decimal(0);
   let bankTransferReceived = new Decimal(0);
@@ -1318,7 +1389,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     postedBy: string;
   }> = [];
 
-  if (selectedCashAccount) {
+  if (selectedCashAccount || (isUnifiedSheet && targetSheetCoaIdList.length > 0)) {
     const dayJournalEntries = await prisma.journalEntry.findMany({
       where: {
         organizationId: filter.organizationId,
@@ -1326,7 +1397,9 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
         status: { in: ["POSTED", "REVERSED"] },
         lines: {
           some: {
-            accountId: selectedCashAccount.chartOfAccountId,
+            accountId: isUnifiedSheet
+              ? { in: targetSheetCoaIdList }
+              : selectedCashAccount!.chartOfAccountId,
           },
         },
       },
@@ -1344,13 +1417,14 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
 
     const classified = classifyEntriesForAccount(
       dayJournalEntries,
-      selectedCashAccount.chartOfAccountId,
+      isUnifiedSheet ? allCashChartOfAccountIds : selectedCashAccount!.chartOfAccountId,
       allCashChartOfAccountIds,
       true
     );
 
     advance = classified.advance;
     repayment = classified.repayment;
+    savingsDeposit = classified.savingsDeposit;
     rd = classified.rd;
     fd = classified.fd;
     bankTransferReceived = classified.bankTransferReceived;
@@ -1369,6 +1443,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
   // 5. Total Received (excluding Opening) and Total Payment
   const totalReceived = advance
     .plus(repayment)
+    .plus(savingsDeposit)
     .plus(rd)
     .plus(fd)
     .plus(bankTransferReceived)
@@ -1408,6 +1483,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     { key: "opening", label: "Opening", amount: openingBalance.toFixed(2) },
     { key: "advance", label: "Advance", amount: advance.toFixed(2) },
     { key: "repayment", label: "Repayment", amount: repayment.toFixed(2) },
+    { key: "savingsDeposit", label: "Savings Deposit", amount: savingsDeposit.toFixed(2) },
     { key: "rd", label: "RD", amount: rd.toFixed(2) },
     { key: "fd", label: "FD", amount: fd.toFixed(2) },
     { key: "bankTransfer", label: "Bank Transfer", amount: bankTransferReceived.toFixed(2) },
@@ -1447,6 +1523,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
       opening: openingBalance.toFixed(2),
       advance: advance.toFixed(2),
       repayment: repayment.toFixed(2),
+      savingsDeposit: savingsDeposit.toFixed(2),
       rd: rd.toFixed(2),
       fd: fd.toFixed(2),
       bankTransfer: bankTransferReceived.toFixed(2),

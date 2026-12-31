@@ -117,6 +117,7 @@ interface ExpensesClientProps {
   currentUserId: string;
   currentUserRole: string;
   isOrgAdmin: boolean;
+  canApproveExpenses?: boolean;
 }
 
 export function ExpensesClient({
@@ -128,6 +129,7 @@ export function ExpensesClient({
   currentUserId,
   currentUserRole,
   isOrgAdmin,
+  canApproveExpenses,
 }: ExpensesClientProps) {
   const router = useRouter();
 
@@ -158,7 +160,7 @@ export function ExpensesClient({
     amount: "",
     expenseDate: new Date().toISOString().slice(0, 10),
     payee: "",
-    paymentMethod: "CASH",
+    paymentMethod: "",
     description: "",
     supportingRef: "",
     autoSubmit: true,
@@ -172,11 +174,16 @@ export function ExpensesClient({
   });
 
   const [approvalReason, setApprovalReason] = useState("");
+  const [approvalBusinessDate, setApprovalBusinessDate] = useState(
+    new Date().toISOString().slice(0, 10)
+  );
+  const [approvalError, setApprovalError] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
   const [reversalReason, setReversalReason] = useState("");
 
   const [payForm, setPayForm] = useState({
-    cashAccountId: cashAccounts[0]?.id || "",
+    cashAccountId:
+      cashAccounts.find((c) => c.accountType === "CASH")?.id || cashAccounts[0]?.id || "",
     paymentReference: `PAY-${Date.now().toString().slice(-6)}`,
     amount: "",
     businessDate: new Date().toISOString().slice(0, 10),
@@ -280,9 +287,16 @@ export function ExpensesClient({
 
   const handleCreateExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    if (!attachmentFile) {
+      setFileError("Please upload the voucher, bill, or receipt document before submitting.");
+      return;
+    }
+
+    setIsLoading(true);
+    setFileError(null);
 
     try {
       const formData = new FormData();
@@ -293,14 +307,12 @@ export function ExpensesClient({
       formData.append("amount", recordForm.amount);
       formData.append("expenseDate", recordForm.expenseDate);
       formData.append("payee", recordForm.payee);
-      formData.append("paymentMethod", recordForm.paymentMethod);
-      if (recordForm.description) formData.append("description", recordForm.description);
-      if (recordForm.supportingRef) formData.append("supportingRef", recordForm.supportingRef);
+      if (recordForm.paymentMethod) formData.append("paymentMethod", recordForm.paymentMethod);
+      if (recordForm.description.trim()) formData.append("description", recordForm.description.trim());
+      if (recordForm.supportingRef.trim()) formData.append("supportingRef", recordForm.supportingRef.trim());
       formData.append("autoSubmit", String(recordForm.autoSubmit));
 
-      if (attachmentFile) {
-        formData.append("attachment", attachmentFile);
-      }
+      formData.append("attachment", attachmentFile);
 
       const res = await fetch("/api/expenses", {
         method: "POST",
@@ -323,7 +335,7 @@ export function ExpensesClient({
         amount: "",
         expenseDate: new Date().toISOString().slice(0, 10),
         payee: "",
-        paymentMethod: "CASH",
+        paymentMethod: "",
         description: "",
         supportingRef: "",
         autoSubmit: true,
@@ -361,24 +373,32 @@ export function ExpensesClient({
     if (!selectedExpense) return;
     setIsLoading(true);
     setErrorMsg(null);
+    setApprovalError(null);
     setSuccessMsg(null);
 
     try {
       const res = await fetch(`/api/expenses/${selectedExpense.id}/approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: approvalReason }),
+        body: JSON.stringify({
+          reason: approvalReason,
+          autoPayAndPost: true,
+          businessDate: approvalBusinessDate,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to approve expense claim");
+        throw new Error(data.error?.message || "Failed to approve and post expense claim");
       }
-      setSuccessMsg(`Expense ${data.voucherNumber} approved for payout.`);
+      setSuccessMsg(`Expense voucher ${data.voucherNumber} approved, paid & posted to General Ledger!`);
       setIsApproveModal(false);
       setApprovalReason("");
+      setApprovalError(null);
       router.refresh();
     } catch (err: unknown) {
-      setErrorMsg((err as Error).message);
+      const msg = (err as Error).message;
+      setApprovalError(msg);
+      setErrorMsg(msg);
     } finally {
       setIsLoading(false);
     }
@@ -774,7 +794,8 @@ export function ExpensesClient({
                 ) : (
                   filteredExpenses.map((expense) => {
                     const isMaker = expense.submittedById === currentUserId;
-                    const canApprove = (isOrgAdmin || currentUserRole === "BRANCH_MANAGER") && (!isMaker || isOrgAdmin);
+                    const hasApproveRight = isOrgAdmin || (canApproveExpenses ?? currentUserRole === "BRANCH_MANAGER");
+                    const canApprove = hasApproveRight && (!isMaker || isOrgAdmin);
 
                     return (
                       <TableRow key={expense.id}>
@@ -859,6 +880,8 @@ export function ExpensesClient({
                                   onClick={() => {
                                     setSelectedExpense(expense);
                                     setApprovalReason("Verified and approved for payment");
+                                    setApprovalBusinessDate(expense.expenseDate || new Date().toISOString().slice(0, 10));
+                                    setApprovalError(null);
                                     setIsApproveModal(true);
                                   }}
                                   className="h-7 px-2 text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50"
@@ -880,28 +903,6 @@ export function ExpensesClient({
                                   Reject
                                 </Button>
                               </>
-                            )}
-
-                            {/* Disburse / Pay */}
-                            {expense.status === "APPROVED" && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => {
-                                  setSelectedExpense(expense);
-                                  setPayForm({
-                                    cashAccountId: cashAccounts[0]?.id || "",
-                                    paymentReference: `PAY-${expense.voucherNumber}`,
-                                    amount: expense.amount,
-                                    businessDate: expense.expenseDate || new Date().toISOString().slice(0, 10),
-                                  });
-                                  setIsPayModal(true);
-                                }}
-                                className="h-7 px-2 text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50"
-                              >
-                                <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
-                                Pay & Post
-                              </Button>
                             )}
 
                             {/* Reverse */}
@@ -1089,12 +1090,15 @@ export function ExpensesClient({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Method</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Payment Method <span className="text-slate-400 font-normal">(Optional)</span>
+                  </label>
                   <select
                     value={recordForm.paymentMethod}
                     onChange={(e) => setRecordForm({ ...recordForm, paymentMethod: e.target.value })}
                     className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
+                    <option value="">Not specified (defaults to Cash)</option>
                     <option value="CASH">Cash</option>
                     <option value="BANK_TRANSFER">Bank Transfer</option>
                     <option value="CHEQUE">Cheque</option>
@@ -1116,7 +1120,9 @@ export function ExpensesClient({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Invoice / Receipt Ref</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Invoice / Receipt Ref <span className="text-slate-400 font-normal">(Optional)</span>
+                  </label>
                   <input
                     type="text"
                     placeholder="e.g. INV-2026-99"
@@ -1142,7 +1148,7 @@ export function ExpensesClient({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-semibold text-slate-700">
-                    Voucher / Bill Document <span className="text-slate-400 font-normal">(Optional)</span>
+                    Voucher / Bill Document <span className="text-rose-500 font-bold">* (Required)</span>
                   </label>
                   <span className="text-[10px] text-slate-400">JPG, PNG, WEBP, PDF up to 10MB</span>
                 </div>
@@ -1266,6 +1272,30 @@ export function ExpensesClient({
                 </div>
               </div>
 
+              <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg text-[11px] text-emerald-900">
+                Authorizing approval will automatically <strong>Pay &amp; Post</strong> this voucher to the General Ledger and deduct it from the cash balance on the selected date.
+              </div>
+
+              {approvalError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{approvalError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Payment / Posting Date (Business Date)
+                </label>
+                <input
+                  type="date"
+                  value={approvalBusinessDate}
+                  onChange={(e) => setApprovalBusinessDate(e.target.value)}
+                  className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  required
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Approval Note</label>
                 <input
@@ -1353,24 +1383,6 @@ export function ExpensesClient({
                   className="w-full text-base font-bold font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-emerald-800"
                   required
                 />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Disbursal Cash / Bank Desk</label>
-                <select
-                  value={payForm.cashAccountId}
-                  onChange={(e) => setPayForm({ ...payForm, cashAccountId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  {cashAccounts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.code}) - Balance: ₹{Number(c.balance).toFixed(2)}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Atomically debits Expense GL and credits selected Cash/Bank desk.
-                </p>
               </div>
 
               <div>

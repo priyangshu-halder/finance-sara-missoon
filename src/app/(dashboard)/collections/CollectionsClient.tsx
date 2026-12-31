@@ -243,8 +243,8 @@ export function CollectionsClient({
   const selectedDayName = getWeekdayName(selectedDate);
   const [selectedGroupId, setSelectedGroupId] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [defaultCashAccountId, setDefaultCashAccountId] = useState<string>(
-    cashAccounts[0]?.id || ""
+  const [defaultCashAccountId] = useState<string>(
+    cashAccounts.find((c) => c.accountType === "CASH")?.id || cashAccounts[0]?.id || ""
   );
 
   // Row-level collected amount and payment mode states (keyed by loan.id)
@@ -894,22 +894,6 @@ export function CollectionsClient({
                   {groups.map((g) => (
                     <option key={g.id} value={g.id}>
                       {g.name.toUpperCase()} {g.meetingDay ? `(${g.meetingDay.toUpperCase()})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Receiving Cash Account */}
-              <div className="flex items-center gap-1.5">
-                <DollarSign className="h-4 w-4 text-slate-500 shrink-0" />
-                <select
-                  value={defaultCashAccountId}
-                  onChange={(e) => setDefaultCashAccountId(e.target.value)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
-                >
-                  {cashAccounts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.accountType})
                     </option>
                   ))}
                 </select>

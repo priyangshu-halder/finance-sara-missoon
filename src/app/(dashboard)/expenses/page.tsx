@@ -1,5 +1,5 @@
 import React from "react";
-import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, hasPermission, requireAnyPermission } from "@/lib/permissions/auth-guard";
 import { prisma } from "@/lib/db/prisma";
 import {
   getExpenses,
@@ -12,7 +12,16 @@ export default async function ExpensesPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
-  requirePermission(user, "expense.submit");
+  requireAnyPermission(
+    user,
+    "expense.view",
+    "expense.submit",
+    "expense.approve",
+    "expense.payment.record",
+    "expense.reverse",
+    "expense.reports.view",
+    "expense.post"
+  );
 
   const [expensesResult, categories, summary, cashAccounts, expenseCoas] = await Promise.all([
     getExpenses(user, { limit: 100 }),
@@ -54,6 +63,7 @@ export default async function ExpensesPage() {
       currentUserId={user.userId}
       currentUserRole={user.roles[0]}
       isOrgAdmin={user.isOrgAdmin || user.isSuperAdmin}
+      canApproveExpenses={hasPermission(user, "expense.approve")}
     />
   );
 }

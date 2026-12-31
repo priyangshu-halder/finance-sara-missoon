@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   PiggyBank,
@@ -20,6 +21,8 @@ import {
   User,
   Clock,
   FileText,
+  Check,
+  ExternalLink,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -99,6 +102,24 @@ interface SavingsAccountItem {
   _count?: { transactions: number };
 }
 
+interface PendingSavingsAccountItem extends SavingsAccountItem {
+  makerId?: string | null;
+  makerName?: string;
+  initialDepositAmount?: string | null;
+}
+
+interface PendingSavingsTransactionItem extends SavingsTransactionItem {
+  makerId?: string | null;
+  makerName?: string;
+  account: {
+    id: string;
+    accountNumber: string;
+    productName: string;
+    balance: string;
+    customer: CustomerItem;
+  };
+}
+
 interface SavingsClientProps {
   summary: {
     totalSavingsBalance: string;
@@ -111,6 +132,14 @@ interface SavingsClientProps {
   customers: CustomerItem[];
   cashAccounts: CashAccountItem[];
   currentUserRole: string;
+  currentUserId?: string;
+  isAdmin?: boolean;
+  canVerifyDeposits?: boolean;
+  canApproveWithdrawals?: boolean;
+  pendingApprovals?: {
+    pendingAccounts: PendingSavingsAccountItem[];
+    pendingTransactions: PendingSavingsTransactionItem[];
+  };
 }
 
 export function SavingsClient({
@@ -118,6 +147,11 @@ export function SavingsClient({
   accounts,
   customers,
   cashAccounts,
+  currentUserId,
+  isAdmin = false,
+  canVerifyDeposits = false,
+  canApproveWithdrawals = false,
+  pendingApprovals = { pendingAccounts: [], pendingTransactions: [] },
 }: SavingsClientProps) {
   const router = useRouter();
 
@@ -132,21 +166,39 @@ export function SavingsClient({
   const [isInterestModal, setIsInterestModal] = useState(false);
   const [isStatementModal, setIsStatementModal] = useState(false);
   const [isReverseModal, setIsReverseModal] = useState(false);
+  const [rejectTarget, setRejectTarget] = useState<{
+    kind: "account" | "transaction";
+    id: string;
+    label: string;
+  } | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectError, setRejectError] = useState<string | null>(null);
 
   // Selected account/transaction state
   const [selectedAccount, setSelectedAccount] = useState<SavingsAccountItem | null>(null);
   const [selectedTransaction, setSelectedTransaction] = useState<SavingsTransactionItem | null>(null);
   const [detailedAccount, setDetailedAccount] = useState<SavingsAccountItem | null>(null);
 
+  // Track customers who already have a non-rejected savings account (one account per customer)
+  const existingAccountByCustomerId = new Map(
+    accounts
+      .filter((acc) => acc.status !== "REJECTED")
+      .map((acc) => [acc.customer.id, acc.accountNumber])
+  );
+  const firstEligibleCustomerId =
+    customers.find((c) => !existingAccountByCustomerId.has(c.id))?.id || "";
+
   // Form states
   const [openForm, setOpenForm] = useState({
-    customerId: customers[0]?.id || "",
+    customerId: firstEligibleCustomerId,
     accountNumber: `SV-${Date.now().toString().slice(-6)}`,
     productName: "Member General Savings",
-    minBalance: "100.0000",
     interestRate: "4.0000",
+    initialDepositAmount: "",
+    initialDepositCashAccountId: cashAccounts[0]?.id || "",
   });
   const [openFiles, setOpenFiles] = useState<File[]>([]);
+  const [openFormError, setOpenFormError] = useState<string | null>(null);
 
   const [depositForm, setDepositForm] = useState({
     accountId: "",
@@ -210,17 +262,35 @@ export function SavingsClient({
 
   const handleOpenAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    setOpenFormError(null);
 
+    if (!openForm.customerId) {
+      setOpenFormError("Please select an eligible customer without an existing savings account.");
+      return;
+    }
+
+    const existingAccNumber = existingAccountByCustomerId.get(openForm.customerId);
+    if (existingAccNumber) {
+      setOpenFormError(
+        `This customer already has a savings account (${existingAccNumber}). Only one savings account is allowed per customer.`
+      );
+      return;
+    }
+
+    setIsLoading(true);
     try {
       const formData = new FormData();
       formData.append("customerId", openForm.customerId);
       formData.append("accountNumber", openForm.accountNumber);
       formData.append("productName", openForm.productName);
-      formData.append("minBalance", openForm.minBalance);
+      formData.append("minBalance", "0.0000");
       formData.append("interestRate", openForm.interestRate);
+      formData.append("requireApproval", "true");
+      if (openForm.initialDepositAmount && Number(openForm.initialDepositAmount) > 0) {
+        formData.append("initialDepositAmount", openForm.initialDepositAmount);
+      }
       for (const f of openFiles) {
         formData.append("documents", f);
       }
@@ -231,14 +301,19 @@ export function SavingsClient({
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to open savings account");
+        throw new Error(data.error?.message || "Failed to submit savings account");
       }
-      setSuccessMsg(`Account ${data.accountNumber} opened successfully!`);
+      setSuccessMsg(
+        `Account ${data.accountNumber} submitted for checker approval with attached documents.`
+      );
       setOpenFiles([]);
+      setOpenFormError(null);
       setIsOpenModal(false);
       router.refresh();
     } catch (err: unknown) {
-      setErrorMsg((err as Error).message);
+      const msg = (err as Error).message;
+      setOpenFormError(msg);
+      setErrorMsg(msg);
     } finally {
       setIsLoading(false);
     }
@@ -254,13 +329,18 @@ export function SavingsClient({
       const res = await fetch(`/api/savings/accounts/${depositForm.accountId}/deposit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(depositForm),
+        body: JSON.stringify({
+          ...depositForm,
+          cashAccountId: undefined,
+          note: depositForm.note.trim() || undefined,
+          requireApproval: true,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to post deposit");
+        throw new Error(data.error?.message || "Failed to submit deposit");
       }
-      setSuccessMsg(`Deposit of ₹${data.amount} successfully posted!`);
+      setSuccessMsg(`Deposit of ₹${data.amount} submitted for checker approval!`);
       setIsDepositModal(false);
       router.refresh();
       if (detailedAccount && detailedAccount.id === depositForm.accountId) {
@@ -283,13 +363,18 @@ export function SavingsClient({
       const res = await fetch(`/api/savings/accounts/${withdrawForm.accountId}/withdraw`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(withdrawForm),
+        body: JSON.stringify({
+          ...withdrawForm,
+          cashAccountId: undefined,
+          note: withdrawForm.note.trim() || undefined,
+          requireApproval: true,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to post withdrawal");
+        throw new Error(data.error?.message || "Failed to submit withdrawal");
       }
-      setSuccessMsg(`Withdrawal of ₹${data.amount} successfully processed!`);
+      setSuccessMsg(`Withdrawal of ₹${data.amount} submitted for checker approval!`);
       setIsWithdrawModal(false);
       router.refresh();
       if (detailedAccount && detailedAccount.id === withdrawForm.accountId) {
@@ -297,6 +382,90 @@ export function SavingsClient({
       }
     } catch (err: unknown) {
       setErrorMsg((err as Error).message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleApproveAccount = async (accountId: string, accountNumber: string) => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(`/api/savings/accounts/${accountId}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Verified account details and documents" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to approve savings account");
+      }
+      setSuccessMsg(`Savings account ${accountNumber} approved and activated!`);
+      router.refresh();
+    } catch (err: unknown) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleApproveTransaction = async (txId: string, txType: string, amount: string) => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(`/api/savings/transactions/${txId}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: `Verified and approved ${txType.toLowerCase()}` }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || `Failed to approve ${txType.toLowerCase()}`);
+      }
+      setSuccessMsg(
+        `${txType === "DEPOSIT" ? "Deposit" : "Withdrawal"} of ₹${Number(amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })} approved and posted to accounting!`
+      );
+      router.refresh();
+    } catch (err: unknown) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleConfirmReject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    if (rejectReason.trim().length < 3) {
+      setRejectError("Please provide a rejection reason (at least 3 characters).");
+      return;
+    }
+    setIsLoading(true);
+    setRejectError(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const endpoint =
+        rejectTarget.kind === "account"
+          ? `/api/savings/accounts/${rejectTarget.id}/reject`
+          : `/api/savings/transactions/${rejectTarget.id}/reject`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: rejectReason.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to reject request");
+      }
+      setSuccessMsg(`${rejectTarget.label} rejected.`);
+      setRejectTarget(null);
+      setRejectReason("");
+      router.refresh();
+    } catch (err: unknown) {
+      setRejectError((err as Error).message);
     } finally {
       setIsLoading(false);
     }
@@ -380,12 +549,14 @@ export function SavingsClient({
           <Button
             onClick={() => {
               setOpenForm({
-                customerId: customers[0]?.id || "",
+                customerId: firstEligibleCustomerId,
                 accountNumber: `SV-${Date.now().toString().slice(-6)}`,
                 productName: "Member General Savings",
-                minBalance: "100.0000",
                 interestRate: "4.0000",
+                initialDepositAmount: "",
+                initialDepositCashAccountId: cashAccounts[0]?.id || "",
               });
+              setOpenFormError(null);
               setIsOpenModal(true);
             }}
             className="flex items-center gap-1.5"
@@ -422,7 +593,7 @@ export function SavingsClient({
       )}
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card>
           <CardContent className="p-5 flex items-center gap-4">
             <div className="p-3 bg-blue-50 text-blue-600 rounded-xl">
@@ -461,20 +632,273 @@ export function SavingsClient({
             </div>
           </CardContent>
         </Card>
+      </div>
 
-        <Card>
-          <CardContent className="p-5 flex items-center gap-4">
-            <div className="p-3 bg-purple-50 text-purple-600 rounded-xl">
-              <Building className="w-6 h-6" />
+      {/* Pending Checker Approvals Queue */}
+      {(pendingApprovals.pendingAccounts.length > 0 ||
+        pendingApprovals.pendingTransactions.length > 0) && (
+        <Card className="border-amber-300 bg-amber-50/30">
+          <CardHeader className="p-5 border-b border-amber-200/80">
+            <div className="flex items-center justify-between">
+              <div>
+                <CardTitle className="text-base font-bold text-amber-950 flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600" />
+                  Pending Checker Approvals (
+                  {pendingApprovals.pendingAccounts.length +
+                    pendingApprovals.pendingTransactions.length}
+                  )
+                </CardTitle>
+                <CardDescription className="text-xs text-amber-800/80 mt-0.5">
+                  Review submitted savings accounts, attached documents, deposits, and withdrawals before recording to accounting.
+                </CardDescription>
+              </div>
             </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cash Disbursal Desks</p>
-              <h3 className="text-xl font-bold text-slate-900 mt-0.5">{cashAccounts.length}</h3>
-              <p className="text-xs text-slate-400 mt-0.5">Vault & Bank ledgers</p>
-            </div>
+          </CardHeader>
+          <CardContent className="p-0 divide-y divide-amber-200/70">
+            {pendingApprovals.pendingAccounts.length > 0 && (
+              <div>
+                <div className="px-5 py-2.5 bg-amber-100/60 text-xs font-bold uppercase tracking-wider text-amber-900">
+                  New Savings Account Requests ({pendingApprovals.pendingAccounts.length})
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Account #</TableHead>
+                      <TableHead>Customer</TableHead>
+                      <TableHead>Product / Rate</TableHead>
+                      <TableHead className="text-right">Initial Deposit</TableHead>
+                      <TableHead>Documents</TableHead>
+                      <TableHead>Submitted By</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pendingApprovals.pendingAccounts.map((acc) => {
+                      const isOwnSubmission =
+                        !!acc.makerId && acc.makerId === currentUserId && !isAdmin;
+                      const canAct =
+                        (isAdmin || canVerifyDeposits || canApproveWithdrawals) &&
+                        !isOwnSubmission;
+
+                      return (
+                        <TableRow key={acc.id}>
+                          <TableCell className="font-mono text-xs font-semibold text-blue-600">
+                            {acc.accountNumber}
+                          </TableCell>
+                          <TableCell>
+                            <Link
+                              href={`/customers/${acc.customer.id}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-medium text-blue-600 hover:text-blue-800 hover:underline text-xs"
+                            >
+                              {acc.customer.fullName}
+                              <ExternalLink className="w-3 h-3" />
+                            </Link>
+                            <div className="text-[11px] text-slate-400">
+                              {acc.customer.customerCode}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-700">
+                            <div>{acc.productName}</div>
+                            <div className="text-[11px] text-emerald-600 font-mono">
+                              {acc.interestRate}% p.a.
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-semibold text-slate-800">
+                            {acc.initialDepositAmount && Number(acc.initialDepositAmount) > 0
+                              ? `₹${Number(acc.initialDepositAmount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+                              : "—"}
+                          </TableCell>
+                          <TableCell>
+                            {acc.documents && acc.documents.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {acc.documents.map((doc) => (
+                                  <a
+                                    key={doc.id}
+                                    href={`/api/savings/accounts/${acc.id}/documents/${doc.id}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-[11px] font-medium"
+                                  >
+                                    <FileText className="w-3 h-3" />
+                                    <span className="max-w-[120px] truncate">{doc.fileName}</span>
+                                  </a>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">No documents</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-600">
+                            {acc.makerName || "Staff"}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {canAct ? (
+                              <div className="flex items-center justify-end gap-1.5">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={isLoading}
+                                  onClick={() => handleApproveAccount(acc.id, acc.accountNumber)}
+                                  className="h-7 px-2 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                                >
+                                  <Check className="w-3.5 h-3.5 mr-1" />
+                                  Approve
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={isLoading}
+                                  onClick={() => {
+                                    setRejectTarget({
+                                      kind: "account",
+                                      id: acc.id,
+                                      label: `Savings account ${acc.accountNumber}`,
+                                    });
+                                    setRejectReason("");
+                                    setRejectError(null);
+                                  }}
+                                  className="h-7 px-2 text-xs border-rose-300 text-rose-700 hover:bg-rose-50"
+                                >
+                                  <X className="w-3.5 h-3.5 mr-1" />
+                                  Reject
+                                </Button>
+                              </div>
+                            ) : (
+                              <Badge variant="warning" className="text-[10px]">
+                                {isOwnSubmission ? "Awaiting Checker" : "View Only"}
+                              </Badge>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+
+            {pendingApprovals.pendingTransactions.length > 0 && (
+              <div>
+                <div className="px-5 py-2.5 bg-amber-100/60 text-xs font-bold uppercase tracking-wider text-amber-900">
+                  Pending Deposit &amp; Withdrawal Requests (
+                  {pendingApprovals.pendingTransactions.length})
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Type</TableHead>
+                      <TableHead>Ref #</TableHead>
+                      <TableHead>Account #</TableHead>
+                      <TableHead>Customer</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead>Date / Note</TableHead>
+                      <TableHead>Submitted By</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pendingApprovals.pendingTransactions.map((tx) => {
+                      const isOwnSubmission =
+                        !!tx.makerId && tx.makerId === currentUserId && !isAdmin;
+                      const hasRolePermission =
+                        tx.type === "WITHDRAWAL"
+                          ? isAdmin || canApproveWithdrawals
+                          : isAdmin || canVerifyDeposits;
+                      const canAct = hasRolePermission && !isOwnSubmission;
+
+                      return (
+                        <TableRow key={tx.id}>
+                          <TableCell>
+                            <Badge variant={tx.type === "DEPOSIT" ? "success" : "danger"}>
+                              {tx.type}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-slate-700">
+                            {tx.transactionRef}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs font-semibold text-blue-600">
+                            {tx.account.accountNumber}
+                          </TableCell>
+                          <TableCell>
+                            <Link
+                              href={`/customers/${tx.account.customer.id}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-medium text-blue-600 hover:text-blue-800 hover:underline text-xs"
+                            >
+                              {tx.account.customer.fullName}
+                              <ExternalLink className="w-3 h-3" />
+                            </Link>
+                            <div className="text-[11px] text-slate-400">
+                              {tx.account.customer.customerCode}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold text-slate-900">
+                            ₹{Number(tx.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-600">
+                            <div className="font-mono text-[11px]">{tx.businessDate}</div>
+                            {tx.note && (
+                              <div className="text-[11px] text-slate-400 truncate max-w-[160px]">
+                                {tx.note}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-600">
+                            {tx.makerName || "Staff"}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {canAct ? (
+                              <div className="flex items-center justify-end gap-1.5">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={isLoading}
+                                  onClick={() =>
+                                    handleApproveTransaction(tx.id, tx.type, tx.amount)
+                                  }
+                                  className="h-7 px-2 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                                >
+                                  <Check className="w-3.5 h-3.5 mr-1" />
+                                  Approve &amp; Post
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={isLoading}
+                                  onClick={() => {
+                                    setRejectTarget({
+                                      kind: "transaction",
+                                      id: tx.id,
+                                      label: `${tx.type === "DEPOSIT" ? "Deposit" : "Withdrawal"} ${tx.transactionRef}`,
+                                    });
+                                    setRejectReason("");
+                                    setRejectError(null);
+                                  }}
+                                  className="h-7 px-2 text-xs border-rose-300 text-rose-700 hover:bg-rose-50"
+                                >
+                                  <X className="w-3.5 h-3.5 mr-1" />
+                                  Reject
+                                </Button>
+                              </div>
+                            ) : (
+                              <Badge variant="warning" className="text-[10px]">
+                                {isOwnSubmission ? "Awaiting Checker" : "View Only"}
+                              </Badge>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
           </CardContent>
         </Card>
-      </div>
+      )}
 
       {/* Main Table Card */}
       <Card>
@@ -506,6 +930,8 @@ export function SavingsClient({
                 >
                   <option value="ALL">All Status</option>
                   <option value="ACTIVE">Active</option>
+                  <option value="PENDING_APPROVAL">Pending Approval</option>
+                  <option value="REJECTED">Rejected</option>
                   <option value="INACTIVE">Inactive</option>
                 </select>
               </div>
@@ -541,7 +967,15 @@ export function SavingsClient({
                       {account.accountNumber}
                     </TableCell>
                     <TableCell>
-                      <div className="font-medium text-slate-900 text-xs">{account.customer.fullName}</div>
+                      <Link
+                        href={`/customers/${account.customer.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-blue-600 hover:text-blue-800 hover:underline text-xs"
+                      >
+                        {account.customer.fullName}
+                        <ExternalLink className="w-3 h-3" />
+                      </Link>
                       <div className="text-[11px] text-slate-400">{account.customer.customerCode}</div>
                     </TableCell>
                     <TableCell className="text-xs text-slate-600">{account.productName}</TableCell>
@@ -555,8 +989,18 @@ export function SavingsClient({
                       {account.interestRate}%
                     </TableCell>
                     <TableCell>
-                      <Badge variant={account.status === "ACTIVE" ? "success" : "neutral"}>
-                        {account.status}
+                      <Badge
+                        variant={
+                          account.status === "ACTIVE"
+                            ? "success"
+                            : account.status === "PENDING_APPROVAL"
+                            ? "warning"
+                            : account.status === "REJECTED"
+                            ? "danger"
+                            : "neutral"
+                        }
+                      >
+                        {account.status === "PENDING_APPROVAL" ? "PENDING APPROVAL" : account.status}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">
@@ -566,72 +1010,76 @@ export function SavingsClient({
                           size="sm"
                           onClick={() => loadAccountDetails(account.id)}
                           className="h-7 px-2 text-xs text-blue-600 hover:text-blue-800"
-                          title="View Statement & History"
+                          title="View Statement & Documents"
                         >
                           <Eye className="w-3.5 h-3.5 mr-1" />
                           Statement
                         </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            setSelectedAccount(account);
-                            setDepositForm({
-                              accountId: account.id,
-                              amount: "",
-                              businessDate: new Date().toISOString().slice(0, 10),
-                              transactionRef: `DEP-${Date.now().toString().slice(-6)}`,
-                              cashAccountId: cashAccounts[0]?.id || "",
-                              note: "",
-                            });
-                            setIsDepositModal(true);
-                          }}
-                          className="h-7 px-2 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-                          title="Deposit Cash/Bank"
-                        >
-                          <ArrowDownRight className="w-3.5 h-3.5 mr-1" />
-                          Deposit
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            setSelectedAccount(account);
-                            setWithdrawForm({
-                              accountId: account.id,
-                              amount: "",
-                              businessDate: new Date().toISOString().slice(0, 10),
-                              transactionRef: `WD-${Date.now().toString().slice(-6)}`,
-                              cashAccountId: cashAccounts[0]?.id || "",
-                              note: "",
-                            });
-                            setIsWithdrawModal(true);
-                          }}
-                          className="h-7 px-2 text-xs border-rose-300 text-rose-700 hover:bg-rose-50"
-                          title="Withdraw Cash"
-                        >
-                          <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
-                          Withdraw
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            setSelectedAccount(account);
-                            setInterestForm({
-                              accountId: account.id,
-                              accrualPeriod: new Date().toISOString().slice(0, 7),
-                              calculationDate: new Date().toISOString().slice(0, 10),
-                              daysCount: 30,
-                            });
-                            setIsInterestModal(true);
-                          }}
-                          className="h-7 px-2 text-xs border-amber-300 text-amber-700 hover:bg-amber-50"
-                          title="Post Periodic Interest"
-                        >
-                          <Percent className="w-3.5 h-3.5 mr-1" />
-                          Interest
-                        </Button>
+                        {account.status === "ACTIVE" && (
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setSelectedAccount(account);
+                                setDepositForm({
+                                  accountId: account.id,
+                                  amount: "",
+                                  businessDate: new Date().toISOString().slice(0, 10),
+                                  transactionRef: `DEP-${Date.now().toString().slice(-6)}`,
+                                  cashAccountId: cashAccounts[0]?.id || "",
+                                  note: "",
+                                });
+                                setIsDepositModal(true);
+                              }}
+                              className="h-7 px-2 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                              title="Submit Deposit for Checker Approval"
+                            >
+                              <ArrowDownRight className="w-3.5 h-3.5 mr-1" />
+                              Deposit
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setSelectedAccount(account);
+                                setWithdrawForm({
+                                  accountId: account.id,
+                                  amount: "",
+                                  businessDate: new Date().toISOString().slice(0, 10),
+                                  transactionRef: `WD-${Date.now().toString().slice(-6)}`,
+                                  cashAccountId: cashAccounts[0]?.id || "",
+                                  note: "",
+                                });
+                                setIsWithdrawModal(true);
+                              }}
+                              className="h-7 px-2 text-xs border-rose-300 text-rose-700 hover:bg-rose-50"
+                              title="Submit Withdrawal for Checker Approval"
+                            >
+                              <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
+                              Withdraw
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setSelectedAccount(account);
+                                setInterestForm({
+                                  accountId: account.id,
+                                  accrualPeriod: new Date().toISOString().slice(0, 7),
+                                  calculationDate: new Date().toISOString().slice(0, 10),
+                                  daysCount: 30,
+                                });
+                                setIsInterestModal(true);
+                              }}
+                              className="h-7 px-2 text-xs border-amber-300 text-amber-700 hover:bg-amber-50"
+                              title="Post Periodic Interest"
+                            >
+                              <Percent className="w-3.5 h-3.5 mr-1" />
+                              Interest
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -662,20 +1110,41 @@ export function SavingsClient({
               </button>
             </div>
             <form onSubmit={handleOpenAccount} className="p-5 space-y-4">
+              {openFormError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium"
+                >
+                  {openFormError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Select Customer</label>
                 <select
                   value={openForm.customerId}
-                  onChange={(e) => setOpenForm({ ...openForm, customerId: e.target.value })}
+                  onChange={(e) => {
+                    setOpenForm({ ...openForm, customerId: e.target.value });
+                    if (openFormError) setOpenFormError(null);
+                  }}
                   className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                   required
                 >
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.fullName} ({c.customerCode}) - {c.phone}
-                    </option>
-                  ))}
+                  <option value="">Select eligible customer...</option>
+                  {customers.map((c) => {
+                    const existingAcc = existingAccountByCustomerId.get(c.id);
+                    return (
+                      <option key={c.id} value={c.id} disabled={Boolean(existingAcc)}>
+                        {c.fullName} ({c.customerCode}) - {c.phone}
+                        {existingAcc ? ` — Already has ${existingAcc}` : ""}
+                      </option>
+                    );
+                  })}
                 </select>
+                {!firstEligibleCustomerId && customers.length > 0 && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    All listed customers already have a savings account (limit: one per customer).
+                  </p>
+                )}
               </div>
 
               <div>
@@ -702,14 +1171,17 @@ export function SavingsClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Min Balance (₹)</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Initial Deposit (₹) <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
-                    value={openForm.minBalance}
-                    onChange={(e) => setOpenForm({ ...openForm, minBalance: e.target.value })}
+                    placeholder="0.00"
+                    value={openForm.initialDepositAmount}
+                    onChange={(e) => setOpenForm({ ...openForm, initialDepositAmount: e.target.value })}
                     className="w-full text-xs p-2 font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    required
                   />
                 </div>
                 <div>
@@ -747,7 +1219,7 @@ export function SavingsClient({
                 >
                   Cancel
                 </Button>
-                <Button type="submit" size="sm" isLoading={isLoading}>
+                <Button type="submit" size="sm" isLoading={isLoading} disabled={!firstEligibleCustomerId}>
                   Create Account
                 </Button>
               </div>
@@ -807,22 +1279,6 @@ export function SavingsClient({
                   className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   required
                 />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Cash / Bank Account</label>
-                <select
-                  value={depositForm.cashAccountId}
-                  onChange={(e) => setDepositForm({ ...depositForm, cashAccountId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  {cashAccounts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.code}) - Balance: ₹{Number(c.balance).toFixed(2)}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-400 mt-1">Atomically debits Cash and credits Member Savings Liability 2001.</p>
               </div>
 
               <div>
@@ -915,22 +1371,6 @@ export function SavingsClient({
                   className="w-full text-xs font-mono p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
                   required
                 />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Cash / Bank Account</label>
-                <select
-                  value={withdrawForm.cashAccountId}
-                  onChange={(e) => setWithdrawForm({ ...withdrawForm, cashAccountId: e.target.value })}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
-                >
-                  {cashAccounts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.code}) - Balance: ₹{Number(c.balance).toFixed(2)}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-400 mt-1">Atomically debits Savings Liability 2001 and credits Cash desk.</p>
               </div>
 
               <div>
@@ -1232,6 +1672,72 @@ export function SavingsClient({
                 </Button>
                 <Button type="submit" size="sm" className="bg-rose-600 hover:bg-rose-700" isLoading={isLoading}>
                   Confirm Reversal
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Reject Pending Savings Request */}
+      {rejectTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-xl max-w-md w-full overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex justify-between items-center bg-rose-50/50">
+              <div>
+                <h3 className="font-bold text-slate-900 text-base">Reject Savings Request</h3>
+                <p className="text-xs text-slate-500">{rejectTarget.label}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectTarget(null);
+                  setRejectError(null);
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmReject} className="p-5 space-y-4">
+              {rejectError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{rejectError}</span>
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Rejection Reason *
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="Provide a clear reason for rejection..."
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  className="w-full text-xs p-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  required
+                />
+              </div>
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setRejectTarget(null);
+                    setRejectError(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="bg-rose-600 hover:bg-rose-700"
+                  isLoading={isLoading}
+                >
+                  Confirm Rejection
                 </Button>
               </div>
             </form>

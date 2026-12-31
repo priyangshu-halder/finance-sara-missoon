@@ -17,10 +17,19 @@ export async function POST(
     }
 
     const body = await req.json();
+    const canPostDirectly =
+      user.isSuperAdmin ||
+      user.isOrgAdmin ||
+      user.permissions.has("savings.transaction.verify") ||
+      user.permissions.has("savings.account.manage");
+    const requireApproval =
+      body.requireApproval === false && canPostDirectly ? false : true;
+
     const transaction = await depositToSavingsAccount(user, {
       ...body,
       organizationId: user.organizationId,
       accountId: params.id,
+      requireApproval,
     });
 
     return NextResponse.json(transaction, { status: 201 });

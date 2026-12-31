@@ -53,8 +53,7 @@ export default async function AccountingPage({
   const activeTab = rawTab === "daily-sheet" ? "dailysheet" : rawTab;
   const businessDate = searchParams?.date || getTodayBusinessDate();
 
-  const selectedCashAccountId = searchParams?.cashAccountId;
-
+  // Unified single-account calculation across all active cash/bank ledger entries
   const [daybookData, dailySheetData, accounts, cashAccounts] = await Promise.all([
     getDaybook(user, {
       organizationId: user.organizationId,
@@ -75,33 +74,30 @@ export default async function AccountingPage({
     getDailySheet(user, {
       organizationId: user.organizationId,
       businessDate,
-      cashAccountId: selectedCashAccountId,
+      cashAccountId: "ALL",
     }),
     getChartOfAccounts(user),
     prisma.cashAccount.findMany({
       where: { organizationId: user.organizationId },
-      orderBy: [{ accountType: "asc" }, { code: "asc" }],
+      orderBy: [{ accountType: "desc" }, { code: "asc" }],
     }),
   ]);
 
-  const effectiveCashAccountId =
-    selectedCashAccountId ||
-    cashAccounts.find((c) => c.accountType === "CASH")?.id ||
-    cashAccounts[0]?.id;
+  const effectiveCashAccountId = "ALL";
 
   const earliestDate =
-    activeTab === "cashbook" && effectiveCashAccountId
-      ? await getEarliestCashbookDate(user, user.organizationId, effectiveCashAccountId)
+    activeTab === "cashbook"
+      ? await getEarliestCashbookDate(user, user.organizationId, "ALL")
       : businessDate;
 
   const cashbookStartDate = searchParams?.startDate || earliestDate;
   const cashbookEndDate = searchParams?.endDate || getTodayBusinessDate();
 
   const cashbookData =
-    activeTab === "cashbook" && effectiveCashAccountId
+    activeTab === "cashbook" && cashAccounts.length > 0
       ? await getCashbook(user, {
           organizationId: user.organizationId,
-          cashAccountId: effectiveCashAccountId,
+          cashAccountId: "ALL",
           startDate: cashbookStartDate,
           endDate: cashbookEndDate,
         })

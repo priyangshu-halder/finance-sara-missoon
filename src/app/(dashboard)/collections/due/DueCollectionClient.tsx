@@ -107,8 +107,8 @@ export function DueCollectionClient({
   const [agingFilter, setAgingFilter] = useState<"ALL" | "TODAY" | "1_30" | "31_60" | "61_PLUS">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("ALL");
-  const [defaultCashAccountId, setDefaultCashAccountId] = useState(
-    cashAccounts[0]?.id || ""
+  const [defaultCashAccountId] = useState(
+    cashAccounts.find((c) => c.accountType === "CASH")?.id || cashAccounts[0]?.id || ""
   );
 
   // Row amounts and modes
@@ -463,20 +463,6 @@ export function DueCollectionClient({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-500 font-semibold shrink-0">Deposit To:</span>
-          <select
-            value={defaultCashAccountId}
-            onChange={(e) => setDefaultCashAccountId(e.target.value)}
-            className="text-xs px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white"
-          >
-            {cashAccounts.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.accountType})
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
 
       {/* Due Collection Table */}

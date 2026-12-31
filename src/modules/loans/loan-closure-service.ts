@@ -298,9 +298,15 @@ export async function postLoanClosure(
           throw new NotFoundError("CashAccount", payload.cashAccountId);
         }
       } else if (settlementPaymentAmount.gt(0)) {
-        cashAccount = await tx.cashAccount.findFirst({
-          where: { organizationId: payload.organizationId, isActive: true },
-        });
+        cashAccount =
+          (await tx.cashAccount.findFirst({
+            where: { organizationId: payload.organizationId, isActive: true, accountType: "CASH" },
+            orderBy: { createdAt: "asc" },
+          })) ||
+          (await tx.cashAccount.findFirst({
+            where: { organizationId: payload.organizationId, isActive: true },
+            orderBy: { createdAt: "asc" },
+          }));
       }
 
       if (settlementPaymentAmount.gt(0) && cashAccount) {

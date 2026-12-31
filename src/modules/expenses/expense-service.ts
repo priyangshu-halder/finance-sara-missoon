@@ -32,9 +32,9 @@ const createExpenseSchema = z.object({
   amount: z.string().refine((v) => Number(v) > 0, "Expense amount must be positive"),
   expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   payee: z.string().min(2).max(120),
-  paymentMethod: z.enum(["CASH", "BANK_TRANSFER", "CHEQUE", "UPI"]).default("CASH"),
+  paymentMethod: z.enum(["CASH", "BANK_TRANSFER", "CHEQUE", "UPI"]).optional().default("CASH"),
   description: z.string().min(2).max(400).optional(),
-  supportingRef: z.string().min(2).max(120).optional(),
+  supportingRef: z.string().trim().max(120).optional(),
   autoSubmit: z.boolean().default(false),
   attachmentFile: z
     .object({
@@ -54,6 +54,10 @@ const approveExpenseSchema = z.object({
   organizationId: z.string().uuid(),
   expenseId: z.string().uuid(),
   reason: z.string().min(3).max(200).optional(),
+  autoPayAndPost: z.boolean().optional().default(false),
+  businessDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  paymentReference: z.string().min(3).max(60).optional(),
+  cashAccountId: z.string().uuid().optional(),
 });
 
 const rejectExpenseSchema = z.object({
@@ -210,7 +214,7 @@ export async function createExpense(
         payee: payload.payee,
         paymentMethod: payload.paymentMethod,
         description: payload.description ?? null,
-        supportingRef: payload.supportingRef ?? null,
+        supportingRef: payload.supportingRef || null,
         status: payload.autoSubmit ? "SUBMITTED" : "DRAFT",
         submittedById: caller.userId,
         submittedAt: payload.autoSubmit ? new Date() : null,
@@ -331,7 +335,10 @@ export async function approveExpense(
 
   const payload = parsed.data;
 
-  const expense = await prisma.expense.findUnique({ where: { id: payload.expenseId } });
+  const expense = await prisma.expense.findUnique({
+    where: { id: payload.expenseId },
+    include: { chartOfAccount: true, expenseCategory: true },
+  });
   if (!expense || expense.organizationId !== payload.organizationId) {
     throw new NotFoundError("Expense", payload.expenseId);
   }
@@ -343,6 +350,168 @@ export async function approveExpense(
   // Maker-checker separation: non-org-admin cannot approve their own expense submission
   if (expense.submittedById === caller.userId && !caller.isOrgAdmin && !caller.isSuperAdmin) {
     throw new ForbiddenError("Makers cannot approve their own expense claims under separation-of-duties policy");
+  }
+
+  // Combined Approve + Pay & Post flow (atomic transaction)
+  if (payload.autoPayAndPost) {
+    requireAnyPermission(caller, "expense.post", "expense.payment.record");
+
+    const businessDate = payload.businessDate || expense.expenseDate || getTodayBusinessDate();
+    const paymentReference = payload.paymentReference?.trim() || `PAY-${expense.voucherNumber}`;
+    const amount = new Decimal(expense.amount);
+
+    let cashAccount = null;
+    if (payload.cashAccountId) {
+      cashAccount = await prisma.cashAccount.findUnique({ where: { id: payload.cashAccountId } });
+      if (!cashAccount || cashAccount.organizationId !== payload.organizationId) {
+        throw new NotFoundError("CashAccount", payload.cashAccountId);
+      }
+    } else {
+      cashAccount =
+        (await prisma.cashAccount.findFirst({
+          where: { organizationId: payload.organizationId, isActive: true, accountType: "CASH" },
+          orderBy: { createdAt: "asc" },
+        })) ||
+        (await prisma.cashAccount.findFirst({
+          where: { organizationId: payload.organizationId, isActive: true },
+          orderBy: { createdAt: "asc" },
+        }));
+    }
+
+    if (!cashAccount) {
+      throw new NotFoundError("CashAccount", "primary cash account");
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const approvalNote = payload.reason ?? "Approved by authorized approver";
+
+      await tx.expense.update({
+        where: { id: expense.id },
+        data: {
+          status: "APPROVED",
+          approvedById: caller.userId,
+          approvedAt: new Date(),
+          approvalReason: approvalNote,
+        },
+      });
+
+      await recordAuditEvent(
+        {
+          organizationId: payload.organizationId,
+          actorId: caller.userId,
+          action: "expense.approved",
+          entityType: "Expense",
+          entityId: expense.id,
+          metadata: {
+            voucherNumber: expense.voucherNumber,
+            amount: expense.amount,
+            reason: approvalNote,
+            autoPayAndPost: true,
+          },
+        },
+        tx
+      );
+
+      await tx.approvalHistory.create({
+        data: {
+          organizationId: payload.organizationId,
+          entityType: "EXPENSE",
+          entityId: expense.id,
+          action: "APPROVE",
+          statusBefore: expense.status,
+          statusAfter: "POSTED",
+          makerId: expense.submittedById,
+          checkerId: caller.userId,
+          comments: approvalNote,
+        },
+      });
+
+      // Resolve Expense Debit Chart of Account
+      let expenseCoaId = expense.chartOfAccountId;
+      if (!expenseCoaId && expense.expenseCategory?.chartOfAccountId) {
+        expenseCoaId = expense.expenseCategory.chartOfAccountId;
+      }
+      if (!expenseCoaId) {
+        const defaultExpenseCoa = await tx.chartOfAccount.findUnique({
+          where: {
+            organizationId_code: {
+              organizationId: payload.organizationId,
+              code: "5001",
+            },
+          },
+        });
+        if (!defaultExpenseCoa) {
+          throw new ValidationError("No valid expense Chart of Account found for GL posting");
+        }
+        expenseCoaId = defaultExpenseCoa.id;
+      }
+
+      const journalLines: JournalLineInput[] = [
+        {
+          accountId: expenseCoaId,
+          debit: amount,
+          credit: 0,
+          narration: `Expense payout (${expense.category}): ${expense.voucherNumber} to ${expense.payee}`,
+        },
+        {
+          accountId: cashAccount.chartOfAccountId,
+          debit: 0,
+          credit: amount,
+          narration: `Cash disbursed for expense voucher ${expense.voucherNumber} (${paymentReference})`,
+          cashAccountId: cashAccount.id,
+        },
+      ];
+
+      const journal = await postJournalEntry(
+        caller,
+        {
+          organizationId: payload.organizationId,
+          branchId: expense.branchId ?? cashAccount.branchId ?? null,
+          businessDate,
+          sourceModule: "EXPENSES",
+          sourceType: "EXPENSE_PAYMENT",
+          sourceId: expense.id,
+          description: `Expense ${expense.voucherNumber} - ${expense.payee} (${expense.category})`,
+          idempotencyKey: `EXP-PAY-${paymentReference}`,
+          lines: journalLines,
+        },
+        tx
+      );
+
+      const posted = await tx.expense.update({
+        where: { id: expense.id },
+        data: {
+          status: "POSTED",
+          postedById: caller.userId,
+          cashAccountId: cashAccount.id,
+          paymentReference,
+          paidAt: new Date(businessDate),
+          journalEntryId: journal.id,
+          chartOfAccountId: expenseCoaId,
+        },
+      });
+
+      await recordAuditEvent(
+        {
+          organizationId: payload.organizationId,
+          actorId: caller.userId,
+          action: "expense.payment.posted",
+          entityType: "Expense",
+          entityId: posted.id,
+          metadata: {
+            voucherNumber: expense.voucherNumber,
+            paymentReference,
+            cashAccountId: cashAccount.id,
+            amount: amount.toFixed(4),
+            businessDate,
+            journalEntryId: journal.id,
+          },
+        },
+        tx
+      );
+
+      return posted;
+    });
   }
 
   const approved = await prisma.expense.update({
@@ -676,6 +845,16 @@ export async function reverseExpensePayment(
 /**
  * Lists expenses with filtering, search, and pagination.
  */
+const EXPENSE_READ_PERMISSIONS = [
+  "expense.view",
+  "expense.submit",
+  "expense.approve",
+  "expense.payment.record",
+  "expense.reverse",
+  "expense.reports.view",
+  "expense.post",
+] as const;
+
 export async function getExpenses(
   caller: AuthenticatedUser,
   options: {
@@ -688,7 +867,7 @@ export async function getExpenses(
     offset?: number;
   } = {}
 ) {
-  requirePermission(caller, "expense.submit");
+  requireAnyPermission(caller, ...EXPENSE_READ_PERMISSIONS);
 
   const where: Record<string, unknown> = {
     organizationId: caller.organizationId,
@@ -744,7 +923,7 @@ export async function getExpenses(
  * Retrieves a single expense record with full details.
  */
 export async function getExpenseById(caller: AuthenticatedUser, expenseId: string) {
-  requirePermission(caller, "expense.submit");
+  requireAnyPermission(caller, ...EXPENSE_READ_PERMISSIONS);
 
   const expense = await prisma.expense.findUnique({
     where: { id: expenseId },
@@ -767,7 +946,7 @@ export async function getExpenseById(caller: AuthenticatedUser, expenseId: strin
  * Returns aggregated portfolio and category summary for operational expenses.
  */
 export async function getExpenseSummary(caller: AuthenticatedUser) {
-  requirePermission(caller, "expense.submit");
+  requireAnyPermission(caller, ...EXPENSE_READ_PERMISSIONS);
 
   const allExpenses = await prisma.expense.findMany({
     where: { organizationId: caller.organizationId },

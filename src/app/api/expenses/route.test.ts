@@ -119,4 +119,26 @@ describe("Expenses API (/api/expenses)", () => {
       })
     );
   });
+
+  it("rejects multipart/form-data POST when Voucher / Bill Document is missing", async () => {
+    vi.spyOn(authGuard, "getCurrentUser").mockResolvedValue(mockUser as unknown as authGuard.AuthenticatedUser);
+    const createSpy = vi.spyOn(expenseService, "createExpense");
+
+    const formData = new FormData();
+    formData.append("category", "Office Supplies");
+    formData.append("amount", "500.00");
+    formData.append("expenseDate", "2026-10-23");
+    formData.append("payee", "Stationery Store");
+
+    const req = new NextRequest("http://localhost:3000/api/expenses", {
+      method: "POST",
+      body: formData,
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error.code).toBe("VALIDATION_ERROR");
+    expect(createSpy).not.toHaveBeenCalled();
+  });
 });

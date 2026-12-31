@@ -302,7 +302,6 @@ export async function completeInitialSetup(rawInput: SetupInput, ipAddress?: str
       });
 
       const cashCoa = createdCoas.find((c) => c.code === "1001");
-      const bankCoa = createdCoas.find((c) => c.code === "1002");
 
       if (cashCoa) {
         await tx.cashAccount.create({
@@ -310,22 +309,9 @@ export async function completeInitialSetup(rawInput: SetupInput, ipAddress?: str
             organizationId: org.id,
             branchId: branch.id,
             chartOfAccountId: cashCoa.id,
-            code: "CASH-VAULT-01",
-            name: `${input.branchName} Cash Vault`,
+            code: "CASH-MAIN",
+            name: "Main Account",
             accountType: "CASH",
-          },
-        });
-      }
-
-      if (bankCoa) {
-        await tx.cashAccount.create({
-          data: {
-            organizationId: org.id,
-            branchId: branch.id,
-            chartOfAccountId: bankCoa.id,
-            code: "BANK-MAIN-01",
-            name: "Primary Bank Account",
-            accountType: "BANK",
           },
         });
       }

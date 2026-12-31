@@ -117,7 +117,7 @@ export default async function BackdatedEntriesPage() {
     prisma.cashAccount.findMany({
       where: { organizationId: orgId, isActive: true },
       select: { id: true, code: true, name: true, accountType: true, balance: true },
-      orderBy: { code: "asc" },
+      orderBy: [{ accountType: "desc" }, { code: "asc" }],
     }),
   ]);
 

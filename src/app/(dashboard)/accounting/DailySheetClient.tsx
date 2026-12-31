@@ -67,6 +67,7 @@ interface DailySheetData {
     opening: string;
     advance: string;
     repayment: string;
+    savingsDeposit: string;
     rd: string;
     fd: string;
     bankTransfer: string;
@@ -134,11 +135,11 @@ export function DailySheetClient({
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [finalizeError, setFinalizeError] = useState<string | null>(null);
 
-  // Navigate to date
+  // Navigate to date (unified single-account mode)
   const handleDateChange = (newDate: string) => {
     setSelectedDate(newDate);
     startTransition(() => {
-      router.push(`/accounting?tab=daily-sheet&date=${newDate}&cashAccountId=${selectedAccountId}`);
+      router.push(`/accounting?tab=daily-sheet&date=${newDate}&cashAccountId=ALL`);
     });
   };
 
@@ -156,14 +157,6 @@ export function DailySheetClient({
     d.setDate(d.getDate() + 1);
     const newDate = d.toISOString().split("T")[0];
     handleDateChange(newDate);
-  };
-
-  // Account change
-  const handleAccountChange = (accId: string) => {
-    setSelectedAccountId(accId);
-    startTransition(() => {
-      router.push(`/accounting?tab=daily-sheet&date=${selectedDate}&cashAccountId=${accId}`);
-    });
   };
 
   // Finalize Daily Sheet
@@ -239,32 +232,14 @@ export function DailySheetClient({
   };
 
   const { received, payment, summary, status } = data;
-  const isCashAccount = data.selectedCashAccount?.accountType === "CASH";
 
   return (
     <div className="space-y-6">
       {/* Top Controls: Account Selector, Date Navigation & Finalize Status */}
       <Card className="bg-white border border-slate-200 shadow-sm">
         <CardContent className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-          {/* Account & Date Selection */}
+          {/* Date Selection (Unified Single Account) */}
           <div className="flex flex-wrap items-center gap-3">
-            <div>
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                Account Scope
-              </label>
-              <select
-                value={selectedAccountId}
-                onChange={(e) => handleAccountChange(e.target.value)}
-                className="text-xs font-semibold border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-              >
-                {data.cashAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.code} – {acc.name} ({acc.accountType})
-                  </option>
-                ))}
-              </select>
-            </div>
-
             <div>
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
                 Statement Date
@@ -408,7 +383,7 @@ export function DailySheetClient({
             </h2>
           </div>
           <span className="text-xs text-slate-500">
-            Total money received into {data.selectedCashAccount?.name || "cash account"} on {selectedDate}
+            Total money received on {selectedDate}
           </span>
         </div>
 
@@ -458,10 +433,23 @@ export function DailySheetClient({
             </span>
           </div>
 
-          {/* 4. RD */}
+          {/* 4. Savings Deposit */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              4. RD
+              4. Savings Deposit
+            </span>
+            <div className="text-lg font-mono font-extrabold text-emerald-700 mt-2">
+              ₹{parseFloat(received.savingsDeposit || "0").toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+            </div>
+            <span className="text-[10px] text-slate-400 mt-0.5 block">
+              Member savings deposits
+            </span>
+          </div>
+
+          {/* 5. RD */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+              5. RD
             </span>
             <div className="text-lg font-mono font-extrabold text-emerald-700 mt-2">
               ₹{parseFloat(received.rd).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
@@ -471,29 +459,16 @@ export function DailySheetClient({
             </span>
           </div>
 
-          {/* 5. FD */}
+          {/* 6. FD */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              5. FD
+              6. FD
             </span>
             <div className="text-lg font-mono font-extrabold text-emerald-700 mt-2">
               ₹{parseFloat(received.fd).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
             </div>
             <span className="text-[10px] text-slate-400 mt-0.5 block">
               Fixed deposits opening
-            </span>
-          </div>
-
-          {/* 6. Bank Transfer */}
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              6. Bank Transfer
-            </span>
-            <div className="text-lg font-mono font-extrabold text-blue-700 mt-2">
-              ₹{parseFloat(received.bankTransfer).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-            </div>
-            <span className="text-[10px] text-slate-400 mt-0.5 block">
-              Transferred from bank/cash
             </span>
           </div>
 
@@ -553,12 +528,12 @@ export function DailySheetClient({
             </h2>
           </div>
           <span className="text-xs text-slate-500">
-            Total money paid out from {data.selectedCashAccount?.name || "cash account"} on {selectedDate}
+            Total money paid out on {selectedDate}
           </span>
         </div>
 
-        {/* 6 Payment Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {/* 5 Payment Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           {/* 1. Savings Withdrawal */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
@@ -572,23 +547,10 @@ export function DailySheetClient({
             </span>
           </div>
 
-          {/* 2. Bank Transfer */}
+          {/* 2. Loan Payment */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              2. Bank Transfer
-            </span>
-            <div className="text-lg font-mono font-extrabold text-blue-700 mt-2">
-              ₹{parseFloat(payment.bankTransfer).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-            </div>
-            <span className="text-[10px] text-slate-400 mt-0.5 block">
-              Deposited to bank/cash
-            </span>
-          </div>
-
-          {/* 3. Loan Payment */}
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              3. Loan Payment
+              2. Loan Payment
             </span>
             <div className="text-lg font-mono font-extrabold text-rose-700 mt-2">
               ₹{parseFloat(payment.loanPayment).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
@@ -598,10 +560,10 @@ export function DailySheetClient({
             </span>
           </div>
 
-          {/* 4. Expenses */}
+          {/* 3. Expenses */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              4. Expenses
+              3. Expenses
             </span>
             <div className="text-lg font-mono font-extrabold text-rose-700 mt-2">
               ₹{parseFloat(payment.expenses).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
@@ -611,10 +573,10 @@ export function DailySheetClient({
             </span>
           </div>
 
-          {/* 5. Miscellaneous */}
+          {/* 4. Miscellaneous */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              5. Miscellaneous
+              4. Miscellaneous
             </span>
             <div className="text-lg font-mono font-extrabold text-slate-800 mt-2">
               ₹{parseFloat(payment.miscellaneous).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
@@ -624,11 +586,11 @@ export function DailySheetClient({
             </span>
           </div>
 
-          {/* 6. Total Payment (Summary Block) */}
+          {/* 5. Total Payment (Summary Block) */}
           <div className="bg-gradient-to-br from-rose-500 to-red-700 text-white rounded-xl p-4 shadow-md flex flex-col justify-between">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-rose-100">
-                6. Total Payment
+                5. Total Payment
               </span>
               <ArrowUpRight className="h-4 w-4 text-rose-200" />
             </div>
@@ -754,7 +716,7 @@ export function DailySheetClient({
                     summary.isNegative ? "text-rose-700" : "text-slate-300"
                   }`}
                 >
-                  {isCashAccount ? "Actual physical cash in vault" : "Closing bank account balance"}
+                  Unified closing balance (cash in hand)
                 </p>
               </div>
 
@@ -788,12 +750,9 @@ export function DailySheetClient({
                 Categorized Day Transactions ({data.transactions.length})
               </CardTitle>
               <CardDescription className="text-xs text-slate-500">
-                Audited general ledger movements affecting {data.selectedCashAccount?.name || "cash account"} on {selectedDate}
+                Audited general ledger movements on {selectedDate}
               </CardDescription>
             </div>
-            <span className="font-mono text-xs text-slate-500">
-              Account: {data.selectedCashAccount?.code}
-            </span>
           </div>
         </CardHeader>
         <CardContent className="p-0">
@@ -883,7 +842,7 @@ export function DailySheetClient({
             <form onSubmit={handleSetInitialOpening} className="space-y-4 mt-4">
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-800">
                 <p>
-                  This establishes the baseline opening cash balance for <strong>{data.selectedCashAccount?.name}</strong> on <strong>{selectedDate}</strong>.
+                  This establishes the baseline opening cash balance on <strong>{selectedDate}</strong>.
                   Future days will automatically carry forward from this baseline.
                 </p>
               </div>

@@ -153,7 +153,7 @@ describe("First-Run Setup Service", () => {
     expect(res.adminUser.username).toBe("admin");
     expect(mockPrisma.businessSetting.createMany).toHaveBeenCalledTimes(1);
     expect(mockPrisma.chartOfAccount.createMany).toHaveBeenCalledTimes(1);
-    expect(mockPrisma.cashAccount.create).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.cashAccount.create).toHaveBeenCalledTimes(1);
     expect(mockPrisma.fiscalPeriod.create).toHaveBeenCalledTimes(1);
     expect(mockPrisma.auditEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({

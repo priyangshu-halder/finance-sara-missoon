@@ -243,7 +243,9 @@ export function DepositsClient({
   const [rdClosingDate, setRdClosingDate] = useState(new Date().toISOString().slice(0, 10));
   const [rdClosingDestination, setRdClosingDestination] = useState<"CASH" | "SAVINGS">("CASH");
   const [rdClosingSavingsId, setRdClosingSavingsId] = useState("");
-  const [rdClosingCashId, setRdClosingCashId] = useState(cashAccounts[0]?.id || "");
+  const [rdClosingCashId] = useState(
+    cashAccounts.find((c) => c.accountType === "CASH")?.id || cashAccounts[0]?.id || ""
+  );
 
   // ----------------------------------------------------
   // TAB 2: FIXED DEPOSIT (FD) CERTIFICATE STATE
@@ -426,7 +428,9 @@ export function DepositsClient({
   const [withdrawPayoutAmount, setWithdrawPayoutAmount] = useState("");
   const [withdrawDate, setWithdrawDate] = useState(new Date().toISOString().slice(0, 10));
   const [withdrawDestination, setWithdrawDestination] = useState<"CASH" | "SAVINGS">("CASH");
-  const [withdrawCashId, setWithdrawCashId] = useState(cashAccounts[0]?.id || "");
+  const [withdrawCashId] = useState(
+    cashAccounts.find((c) => c.accountType === "CASH")?.id || cashAccounts[0]?.id || ""
+  );
   const [withdrawSavingsId, setWithdrawSavingsId] = useState("");
   const [prematureReason, setPrematureReason] = useState("Customer requested premature closure");
 
@@ -1535,7 +1539,7 @@ export function DepositsClient({
                             <option value="SAVINGS">Savings Account</option>
                           </select>
 
-                          {rdClosingDestination === "SAVINGS" ? (
+                          {rdClosingDestination === "SAVINGS" && (
                             <select
                               value={rdClosingSavingsId}
                               onChange={(e) => setRdClosingSavingsId(e.target.value)}
@@ -1549,18 +1553,6 @@ export function DepositsClient({
                                     {s.accountNumber}
                                   </option>
                                 ))}
-                            </select>
-                          ) : (
-                            <select
-                              value={rdClosingCashId}
-                              onChange={(e) => setRdClosingCashId(e.target.value)}
-                              className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
-                            >
-                              {cashAccounts.map((ca) => (
-                                <option key={ca.id} value={ca.id}>
-                                  {ca.name}
-                                </option>
-                              ))}
                             </select>
                           )}
                         </div>
@@ -2224,7 +2216,7 @@ export function DepositsClient({
                           <option value="SAVINGS">Savings Account</option>
                         </select>
 
-                        {withdrawDestination === "SAVINGS" ? (
+                        {withdrawDestination === "SAVINGS" && (
                           <select
                             value={withdrawSavingsId}
                             onChange={(e) => setWithdrawSavingsId(e.target.value)}
@@ -2238,18 +2230,6 @@ export function DepositsClient({
                                   {s.accountNumber}
                                 </option>
                               ))}
-                          </select>
-                        ) : (
-                          <select
-                            value={withdrawCashId}
-                            onChange={(e) => setWithdrawCashId(e.target.value)}
-                            className="text-xs px-2 py-2 border border-slate-300 rounded-lg bg-white flex-1"
-                          >
-                            {cashAccounts.map((ca) => (
-                              <option key={ca.id} value={ca.id}>
-                                {ca.name}
-                              </option>
-                            ))}
                           </select>
                         )}
                       </div>

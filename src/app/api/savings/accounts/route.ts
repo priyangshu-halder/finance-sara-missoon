@@ -5,7 +5,7 @@ import {
   openSavingsAccount,
   UploadedSavingsDocumentFile,
 } from "@/modules/savings/savings-service";
-import { AppError } from "@/lib/errors/app-error";
+import { handleApiError } from "@/lib/errors/api-response";
 
 export async function GET(req: NextRequest) {
   try {
@@ -34,14 +34,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json(result);
   } catch (err: unknown) {
-    if (err instanceof AppError) {
-      return NextResponse.json(err.toJSON(), { status: err.statusCode });
-    }
-    console.error("Savings accounts GET error:", err);
-    return NextResponse.json(
-      { error: { code: "INTERNAL_SERVER_ERROR", message: "Failed to fetch savings accounts" } },
-      { status: 500 }
-    );
+    return handleApiError(err, "Failed to fetch savings accounts");
   }
 }
 
@@ -65,10 +58,21 @@ export async function POST(req: NextRequest) {
       };
 
       formData.forEach((value, key) => {
-        if (key !== "documents" && typeof value === "string") {
+        if (key === "requireApproval" && typeof value === "string") {
+          payload.requireApproval = value === "true";
+        } else if (key !== "documents" && typeof value === "string") {
           payload[key] = value;
         }
       });
+
+      const canBypassApproval =
+        user.isSuperAdmin ||
+        user.isOrgAdmin ||
+        user.permissions.has("savings.transaction.verify") ||
+        user.permissions.has("savings.account.manage");
+      if (!canBypassApproval || payload.requireApproval === undefined) {
+        payload.requireApproval = true;
+      }
 
       const fileEntries = formData.getAll("documents");
       for (const entry of fileEntries) {
@@ -87,21 +91,23 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
+    const canBypassApproval =
+      user.isSuperAdmin ||
+      user.isOrgAdmin ||
+      user.permissions.has("savings.transaction.verify") ||
+      user.permissions.has("savings.account.manage");
+    const requireApproval =
+      body.requireApproval === false && canBypassApproval ? false : true;
+
     const account = await openSavingsAccount(user, {
       ...body,
       organizationId: user.organizationId,
+      requireApproval,
     });
 
     return NextResponse.json(account, { status: 201 });
   } catch (err: unknown) {
-    if (err instanceof AppError) {
-      return NextResponse.json(err.toJSON(), { status: err.statusCode });
-    }
-    console.error("Open savings account POST error:", err);
-    return NextResponse.json(
-      { error: { code: "INTERNAL_SERVER_ERROR", message: "Failed to open savings account" } },
-      { status: 500 }
-    );
+    return handleApiError(err, "Failed to open savings account");
   }
 }
 

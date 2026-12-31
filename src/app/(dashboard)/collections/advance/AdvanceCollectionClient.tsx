@@ -102,8 +102,8 @@ export function AdvanceCollectionClient({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("ALL");
-  const [defaultCashAccountId, setDefaultCashAccountId] = useState(
-    cashAccounts[0]?.id || ""
+  const [defaultCashAccountId] = useState(
+    cashAccounts.find((c) => c.accountType === "CASH")?.id || cashAccounts[0]?.id || ""
   );
 
   // Row-level advance amount to collect (keyed by loan.id)
@@ -304,21 +304,6 @@ export function AdvanceCollectionClient({
           </div>
         </div>
 
-        {/* Receiving Cash Account */}
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-500 font-semibold shrink-0">Deposit To:</span>
-          <select
-            value={defaultCashAccountId}
-            onChange={(e) => setDefaultCashAccountId(e.target.value)}
-            className="text-xs px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white"
-          >
-            {cashAccounts.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.accountType})
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
 
       {/* Advance Loans Table */}

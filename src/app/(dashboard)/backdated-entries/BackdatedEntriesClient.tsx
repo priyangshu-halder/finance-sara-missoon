@@ -801,7 +801,6 @@ export function BackdatedEntriesClient({
     { id: "savings-withdraw", label: "Withdraw", icon: ArrowUpRight, allowed: hasPerm("savings.withdrawal.approve") },
     { id: "td-open", label: "Open RD / FD", icon: Wallet, allowed: hasPerm("deposit.product.manage") },
     { id: "td-ops", label: "RD Pay & Closure", icon: CalendarClock, allowed: hasPerm("deposit.product.manage", "deposit.interest.post") },
-    { id: "transfers", label: "Cash / Bank Transfer", icon: ArrowLeftRight, allowed: hasPerm("accounting.ledger.read") },
   ];
 
   const activeTabMeta = tabs.find((t) => t.id === activeTab);
@@ -949,18 +948,6 @@ export function BackdatedEntriesClient({
                       value={disburseForm.disbursementDate}
                       onChange={(e) => setDisburseForm({ ...disburseForm, disbursementDate: e.target.value })}
                     />
-
-                    <Select
-                      label="Funding Cash / Bank Account"
-                      value={disburseForm.cashAccountId}
-                      onChange={(e) => setDisburseForm({ ...disburseForm, cashAccountId: e.target.value })}
-                    >
-                      {cashAccounts.map((ca) => (
-                        <option key={ca.id} value={ca.id}>
-                          {ca.name} ({ca.code})
-                        </option>
-                      ))}
-                    </Select>
 
                     <Input
                       label="Voucher Source Reference"
@@ -1123,19 +1110,7 @@ export function BackdatedEntriesClient({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Select
-                      label="Receiving Cash / Bank Account *"
-                      required
-                      value={collectionForm.cashAccountId}
-                      onChange={(e) => setCollectionForm({ ...collectionForm, cashAccountId: e.target.value })}
-                    >
-                      {cashAccounts.map((ca) => (
-                        <option key={ca.id} value={ca.id}>
-                          {ca.name} ({ca.code})
-                        </option>
-                      ))}
-                    </Select>
+                  <div className="grid grid-cols-1 gap-4">
                     <Select
                       label="Payment Method *"
                       required
@@ -1339,19 +1314,6 @@ export function BackdatedEntriesClient({
                       />
                     </div>
 
-                    <Select
-                      label="Cash / Bank Account *"
-                      required
-                      value={payExpenseForm.cashAccountId}
-                      onChange={(e) => setPayExpenseForm({ ...payExpenseForm, cashAccountId: e.target.value })}
-                    >
-                      {cashAccounts.map((ca) => (
-                        <option key={ca.id} value={ca.id}>
-                          {ca.name} ({ca.code})
-                        </option>
-                      ))}
-                    </Select>
-
                     <Input
                       label="Payment Reference *"
                       required
@@ -1446,17 +1408,6 @@ export function BackdatedEntriesClient({
                       value={savingsOpenForm.initialDeposit}
                       onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, initialDeposit: e.target.value })}
                     />
-                    <Select
-                      label="Cash / Bank Account"
-                      value={savingsOpenForm.cashAccountId}
-                      onChange={(e) => setSavingsOpenForm({ ...savingsOpenForm, cashAccountId: e.target.value })}
-                    >
-                      {cashAccounts.map((ca) => (
-                        <option key={ca.id} value={ca.id}>
-                          {ca.name} ({ca.code})
-                        </option>
-                      ))}
-                    </Select>
                   </div>
 
                   <Button type="submit" disabled={submitting} className="w-full">
@@ -1511,18 +1462,7 @@ export function BackdatedEntriesClient({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Select
-                      label="Cash / Bank Account *"
-                      value={savingsDepositForm.cashAccountId}
-                      onChange={(e) => setSavingsDepositForm({ ...savingsDepositForm, cashAccountId: e.target.value })}
-                    >
-                      {cashAccounts.map((ca) => (
-                        <option key={ca.id} value={ca.id}>
-                          {ca.name} ({ca.code})
-                        </option>
-                      ))}
-                    </Select>
+                  <div className="grid grid-cols-1 gap-4">
                     <Input
                       label="Receipt / Ref Number *"
                       required
@@ -1593,18 +1533,7 @@ export function BackdatedEntriesClient({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Select
-                      label="Cash / Bank Account *"
-                      value={savingsWithdrawForm.cashAccountId}
-                      onChange={(e) => setSavingsWithdrawForm({ ...savingsWithdrawForm, cashAccountId: e.target.value })}
-                    >
-                      {cashAccounts.map((ca) => (
-                        <option key={ca.id} value={ca.id}>
-                          {ca.name} ({ca.code})
-                        </option>
-                      ))}
-                    </Select>
+                  <div className="grid grid-cols-1 gap-4">
                     <Input
                       label="Voucher / Ref Number *"
                       required
@@ -1730,18 +1659,7 @@ export function BackdatedEntriesClient({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <Select
-                      label="Cash / Bank Account"
-                      value={tdOpenForm.cashAccountId}
-                      onChange={(e) => setTdOpenForm({ ...tdOpenForm, cashAccountId: e.target.value })}
-                    >
-                      {cashAccounts.map((ca) => (
-                        <option key={ca.id} value={ca.id}>
-                          {ca.name} ({ca.code})
-                        </option>
-                      ))}
-                    </Select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <Input
                       label="Nominee Name"
                       value={tdOpenForm.nomineeName}
@@ -1825,17 +1743,6 @@ export function BackdatedEntriesClient({
                         value={rdPayForm.businessDate}
                         onChange={(e) => setRdPayForm({ ...rdPayForm, businessDate: e.target.value })}
                       />
-                      <Select
-                        label="Cash / Bank Account"
-                        value={rdPayForm.cashAccountId}
-                        onChange={(e) => setRdPayForm({ ...rdPayForm, cashAccountId: e.target.value })}
-                      >
-                        {cashAccounts.map((ca) => (
-                          <option key={ca.id} value={ca.id}>
-                            {ca.name} ({ca.code})
-                          </option>
-                        ))}
-                      </Select>
                     </div>
 
                     <Input
@@ -1911,17 +1818,6 @@ export function BackdatedEntriesClient({
                         value={tdCloseForm.amount}
                         onChange={(e) => setTdCloseForm({ ...tdCloseForm, amount: e.target.value })}
                       />
-                      <Select
-                        label="Cash / Bank Account"
-                        value={tdCloseForm.cashAccountId}
-                        onChange={(e) => setTdCloseForm({ ...tdCloseForm, cashAccountId: e.target.value })}
-                      >
-                        {cashAccounts.map((ca) => (
-                          <option key={ca.id} value={ca.id}>
-                            {ca.name} ({ca.code})
-                          </option>
-                        ))}
-                      </Select>
                     </div>
 
                     {tdCloseForm.action === "PREMATURE_CLOSE" && (

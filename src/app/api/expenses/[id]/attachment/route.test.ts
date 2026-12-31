@@ -35,7 +35,7 @@ describe("Expense Attachment API (/api/expenses/[id]/attachment)", () => {
     expect(body.error.code).toBe("UNAUTHORIZED");
   });
 
-  it("returns 403 Forbidden when user lacks expense.submit permission", async () => {
+  it("returns 403 Forbidden when user lacks any expense permission", async () => {
     const userWithoutPerm = {
       ...mockUser,
       permissions: new Set(["unrelated.permission"]),
@@ -48,6 +48,31 @@ describe("Expense Attachment API (/api/expenses/[id]/attachment)", () => {
     expect(res.status).toBe(403);
     const body = await res.json();
     expect(body.error.code).toBe("FORBIDDEN");
+  });
+
+  it("allows CHECKER with expense.approve (without expense.submit) to view attachment", async () => {
+    const checkerUser = {
+      ...mockUser,
+      roles: ["CHECKER"],
+      permissions: new Set(["expense.view", "expense.approve"]),
+    };
+    vi.spyOn(authGuard, "getCurrentUser").mockResolvedValue(checkerUser as unknown as authGuard.AuthenticatedUser);
+    vi.spyOn(prisma.expense, "findUnique").mockResolvedValue({
+      id: "exp-123",
+      organizationId: mockUser.organizationId,
+      voucherNumber: "EXP-20261023-001",
+      attachmentFileName: "checker_review.pdf",
+      attachmentStoragePath: "org/expenses/checker_review.pdf",
+      attachmentMimeType: "application/pdf",
+      attachmentFileSize: 12,
+    } as unknown as Awaited<ReturnType<typeof prisma.expense.findUnique>>);
+    vi.spyOn(storageProvider, "readStoredFile").mockResolvedValue(Buffer.from("PDF-CONTENT"));
+
+    const req = new NextRequest("http://localhost:3000/api/expenses/exp-123/attachment");
+    const res = await GET(req, { params: { id: "exp-123" } });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Disposition")).toBe('inline; filename="checker_review.pdf"');
   });
 
   it("returns 404 when expense belongs to another organization", async () => {

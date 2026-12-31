@@ -21,7 +21,9 @@ export async function GET(
       user,
       "savings.account.view",
       "savings.account.create",
-      "savings.account.manage"
+      "savings.account.manage",
+      "savings.transaction.verify",
+      "savings.withdrawal.approve"
     );
 
     const doc = await prisma.savingsAccountDocument.findFirst({

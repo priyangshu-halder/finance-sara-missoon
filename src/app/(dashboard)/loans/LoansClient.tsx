@@ -836,7 +836,7 @@ export function LoansClient({
         body: JSON.stringify({
           asOfDate: closeForm.asOfDate,
           settlementPaymentAmount: closeForm.settlementPaymentAmount,
-          cashAccountId: parseFloat(closeForm.settlementPaymentAmount || "0") > 0 ? closeForm.cashAccountId : undefined,
+          cashAccountId: undefined,
           paymentMethod: closeForm.paymentMethod,
           waiverAmount: closeForm.waiverAmount,
           waiverReason: closeForm.waiverReason,
@@ -3103,23 +3103,6 @@ export function LoansClient({
                     </select>
                   </div>
                 </div>
-
-                {parseFloat(closeForm.settlementPaymentAmount || "0") > 0 && (
-                  <div>
-                    <label className="block text-slate-600 font-medium mb-1">Deposit To Cash / Bank Account</label>
-                    <select
-                      value={closeForm.cashAccountId}
-                      onChange={(e) => setCloseForm((f) => ({ ...f, cashAccountId: e.target.value }))}
-                      className="w-full px-3 py-1.5 border rounded-md"
-                    >
-                      {cashAccounts.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.code} — {c.name} ({c.accountType})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
 
                 <div>
                   <label className="block text-slate-600 font-medium mb-1">Closure Reason / Notes *</label>

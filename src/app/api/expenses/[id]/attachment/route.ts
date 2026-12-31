@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, requireAnyPermission } from "@/lib/permissions/auth-guard";
 import { prisma } from "@/lib/db/prisma";
 import { handleApiError } from "@/lib/errors/api-response";
 import { readStoredFile } from "@/lib/storage/storage-provider";
@@ -17,7 +17,16 @@ export async function GET(
       );
     }
 
-    requirePermission(user, "expense.submit");
+    requireAnyPermission(
+      user,
+      "expense.view",
+      "expense.submit",
+      "expense.approve",
+      "expense.payment.record",
+      "expense.reverse",
+      "expense.reports.view",
+      "expense.post"
+    );
 
     const expense = await prisma.expense.findUnique({
       where: { id: params.id },

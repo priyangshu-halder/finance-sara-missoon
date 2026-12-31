@@ -90,6 +90,16 @@ export async function POST(req: NextRequest) {
           mimeType: fileEntry.type || "application/octet-stream",
           buffer,
         };
+      } else {
+        return NextResponse.json(
+          {
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Voucher / Bill Document must be uploaded to record an expense voucher",
+            },
+          },
+          { status: 400 }
+        );
       }
 
       const expense = await createExpense(user, payload as Parameters<typeof createExpense>[1]);
