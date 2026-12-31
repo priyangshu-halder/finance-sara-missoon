@@ -163,7 +163,6 @@ export async function seedPermissionsAndProfiles(organizationId?: string) {
           "loan.application.approve",
           "loan.disbursement.approve",
           "loan.disbursement.post",
-          "loan.account.close",
           "collection.record.verify",
           "collection.record.approve",
           "collection.receipt.reverse",

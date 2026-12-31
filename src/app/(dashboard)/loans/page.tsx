@@ -53,6 +53,7 @@ export default async function LoansPage() {
   return (
     <LoansClient
       currentUserId={user.userId}
+      isSuperAdmin={user.isSuperAdmin}
       userRole={user.roles[0]}
       userPermissions={Array.from(user.permissions)}
       summary={serializedSummary}

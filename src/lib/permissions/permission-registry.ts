@@ -206,9 +206,10 @@ export const SYSTEM_PERMISSIONS: SystemPermissionDef[] = [
   {
     code: "loan.account.close",
     name: "Close Loan Accounts",
-    description: "Allows generating final settlement quotes and processing loan closure",
+    description: "Explicit opt-in permission allowing an assigned staff member to generate settlement quotes and permanently close loan accounts",
     module: "loans",
     makerCheckerRole: "CHECKER",
+    isAdministrative: true,
   },
   {
     code: "loan.reports.view",
@@ -737,7 +738,6 @@ export const REUSABLE_PERMISSION_PROFILES: ReusableProfileDef[] = [
       "loan.disbursement.approve",
       "loan.disbursement.post",
       "loan.account.read",
-      "loan.account.close",
       "loan.reports.view",
       "collection.record.view",
       "collection.record.verify",

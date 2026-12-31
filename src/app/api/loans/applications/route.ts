@@ -5,7 +5,7 @@ import {
   getLoanApplications,
   UploadedDocumentFile,
 } from "@/modules/loans/loan-application-service";
-import { AppError } from "@/lib/errors/app-error";
+import { AppError, ValidationError } from "@/lib/errors/app-error";
 
 export async function GET(req: NextRequest) {
   try {
@@ -82,17 +82,15 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      if (files.length === 0) {
+        throw new ValidationError("At least one application or supporting document must be uploaded");
+      }
+
       const application = await createLoanApplication(user, payload as any, files);
       return NextResponse.json({ success: true, application }, { status: 201 });
     }
 
-    const body = await req.json();
-    const application = await createLoanApplication(user, {
-      ...body,
-      organizationId: user.organizationId,
-    });
-
-    return NextResponse.json({ success: true, application }, { status: 201 });
+    throw new ValidationError("At least one application or supporting document must be uploaded");
   } catch (err: unknown) {
     if (err instanceof AppError) {
       return NextResponse.json(err.toJSON(), { status: err.statusCode });

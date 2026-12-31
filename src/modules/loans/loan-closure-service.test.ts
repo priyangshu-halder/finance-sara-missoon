@@ -302,7 +302,7 @@ describe("Loan closure", () => {
     expect(cert.declarationText).toContain("NIL ($0.00)");
   });
 
-  it("supports controlled reopening of a closed loan with GL reversal and principal restoration", async () => {
+  it("rejects reopening a closed loan account (closure is permanent)", async () => {
     const activeClosure = await prisma.loanClosure.findFirst({
       where: {
         organizationId: adminUser.organizationId,
@@ -313,28 +313,12 @@ describe("Loan closure", () => {
 
     expect(activeClosure).not.toBeNull();
 
-    const reopenedClosure = await reopenLoanClosure(adminUser, {
-      organizationId: adminUser.organizationId,
-      closureId: activeClosure!.id,
-      reason: "Borrower cheque bounced / correction requested by branch manager",
-    });
-
-    expect(reopenedClosure.status).toBe("REOPENED");
-    expect(reopenedClosure.isReopened).toBe(true);
-    expect(reopenedClosure.reopenJournalEntryId).not.toBeNull();
-
-    // Verify loan account reinstated to ACTIVE
-    const reinstatedAccount = await prisma.loanAccount.findUnique({
-      where: { id: advancedLoanAccountId },
-    });
-    expect(reinstatedAccount?.status).toBe("ACTIVE");
-    expect(Number(reinstatedAccount?.principalOutstanding)).toBeGreaterThan(0);
-
-    // Verify compensating reversal journal was created
-    const reversalJournal = await prisma.journalEntry.findUnique({
-      where: { id: reopenedClosure.reopenJournalEntryId! },
-    });
-    expect(reversalJournal?.status).toBe("POSTED");
-    expect(reversalJournal?.sourceType).toBe("REVERSAL");
+    await expect(
+      reopenLoanClosure(adminUser, {
+        organizationId: adminUser.organizationId,
+        closureId: activeClosure!.id,
+        reason: "Borrower cheque bounced / correction requested by branch manager",
+      })
+    ).rejects.toThrow(/cannot be reopened/i);
   });
 });

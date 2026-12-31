@@ -612,64 +612,52 @@ export default function CustomersClient({
   };
 
   return (
-    <div className="space-y-5 max-w-[1400px] mx-auto pb-12">
-      {/* Top Banner Matching Reference Theme */}
-      <div className="bg-[#0B2240] text-white rounded-xl p-5 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4 border border-slate-800">
-        <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-950/70 text-[11px] font-semibold tracking-wider uppercase mb-1.5 text-blue-300">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            Core Borrower Portal & Underwriting Desk
-          </div>
-          <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-            Customer Operations Directory
-          </h1>
-          <p className="text-xs text-slate-300 mt-1 max-w-2xl">
-            Search, filter, inspect digital KYC documents, originate loan applications as maker, and export complete member rosters.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
+    <div className="space-y-3 max-w-[1400px] mx-auto pb-12">
+      {/* Compact Header & Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-lg font-bold tracking-tight text-slate-900">Customers</h1>
+        <div className="flex flex-wrap items-center gap-2">
           <Link href="/customers/new">
             <Button
               size="sm"
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3.5 py-2 rounded-lg flex items-center gap-1.5 shadow-sm uppercase tracking-wider"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm uppercase tracking-wider"
             >
-              <UserPlus className="h-4 w-4" />
+              <UserPlus className="h-3.5 w-3.5" />
               + Add Customer
             </Button>
           </Link>
           <Button
             onClick={handleExportCsv}
             size="sm"
-            className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-3.5 py-2 rounded-lg flex items-center gap-1.5 shadow-sm uppercase tracking-wider"
+            className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm uppercase tracking-wider"
           >
-            <FileSpreadsheet className="h-4 w-4" />
+            <FileSpreadsheet className="h-3.5 w-3.5" />
             Excel Export
           </Button>
         </div>
       </div>
 
-      {/* KPI Row */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-blue-600">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Total Borrowers</p>
-          <p className="text-2xl font-black text-slate-900 mt-0.5">{kpis.totalCustomers}</p>
+      {/* Compact KPI Row */}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+        <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 shadow-xs border-l-4 border-l-blue-600 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Borrowers</p>
+          <p className="text-lg font-black text-slate-900 leading-none">{kpis.totalCustomers}</p>
         </div>
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-emerald-600">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Active Loans</p>
-          <p className="text-2xl font-black text-slate-900 mt-0.5">{kpis.activeBorrowers}</p>
+        <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 shadow-xs border-l-4 border-l-emerald-600 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Active Loans</p>
+          <p className="text-lg font-black text-slate-900 leading-none">{kpis.activeBorrowers}</p>
         </div>
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-teal-600">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">KYC Verified Rate</p>
-          <p className="text-2xl font-black text-emerald-600 mt-0.5">{kpis.kycVerifiedPercent}%</p>
+        <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 shadow-xs border-l-4 border-l-teal-600 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">KYC Verified Rate</p>
+          <p className="text-lg font-black text-emerald-600 leading-none">{kpis.kycVerifiedPercent}%</p>
         </div>
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-indigo-600">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">JLG Mapped</p>
-          <p className="text-2xl font-black text-slate-900 mt-0.5">{kpis.jlgMapped}</p>
+        <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 shadow-xs border-l-4 border-l-indigo-600 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">JLG Mapped</p>
+          <p className="text-lg font-black text-slate-900 leading-none">{kpis.jlgMapped}</p>
         </div>
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-amber-500 col-span-2 md:col-span-1">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Pending KYC</p>
-          <p className="text-2xl font-black text-amber-600 mt-0.5">{kpis.pendingKyc}</p>
+        <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 shadow-xs border-l-4 border-l-amber-500 col-span-2 md:col-span-1 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Pending KYC</p>
+          <p className="text-lg font-black text-amber-600 leading-none">{kpis.pendingKyc}</p>
         </div>
       </div>
 

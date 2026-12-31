@@ -16,6 +16,8 @@ import { AuthenticatedUser } from "@/lib/permissions/types";
 import {
   validateDocumentAttachmentFile,
   saveLoanApplicationDocument,
+  deleteStoredFile,
+  StoredFileMetadata,
 } from "@/lib/storage/storage-provider";
 
 export interface UploadedDocumentFile {
@@ -31,9 +33,25 @@ const createApplicationSchema = z.object({
   requestedPrincipal: z.string().refine((v) => Number(v) > 0, "Requested principal must be greater than zero").optional(),
   requestedTermMonths: z.coerce.number().int().min(1).max(600).optional(),
   totalRepaymentAmount: z.string().refine((v) => Number(v) > 0, "Total repayment amount must be greater than zero").optional(),
-  purpose: z.string().min(3).max(300),
+  purpose: z.string().trim().min(5, "Purpose of loan must be at least 5 characters").max(300),
   status: z.enum(["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"]).default("DRAFT"),
 });
+
+const updateDraftApplicationSchema = z.object({
+  schemeId: z.string().uuid().optional(),
+  requestedPrincipal: z.string().refine((v) => Number(v) > 0, "Requested principal must be greater than zero").optional(),
+  requestedTermMonths: z.coerce.number().int().min(1).max(600).optional(),
+  totalRepaymentAmount: z.string().refine((v) => Number(v) > 0, "Total repayment amount must be greater than zero").optional(),
+  purpose: z.string().trim().min(5, "Purpose of loan must be at least 5 characters").max(300).optional(),
+});
+
+function isDraftOwner(
+  application: { createdById?: string | null; submittedById?: string | null },
+  userId: string
+): boolean {
+  const ownerId = application.createdById ?? application.submittedById;
+  return ownerId === userId;
+}
 
 const submitApplicationSchema = z.object({
   organizationId: z.string().uuid(),
@@ -383,14 +401,29 @@ export async function getLoanApplications(
     where.customerId = options.customerId;
   }
 
+  // Only show DRAFT applications to the maker who created them (legacy fallback: submittedById)
+  const andConditions: Record<string, unknown>[] = [
+    {
+      OR: [
+        { status: { not: "DRAFT" } },
+        { createdById: caller.userId },
+        { AND: [{ createdById: null }, { submittedById: caller.userId }] },
+      ],
+    },
+  ];
+
   if (options.search) {
-    where.OR = [
-      { id: { contains: options.search } },
-      { customer: { fullName: { contains: options.search } } },
-      { customer: { customerCode: { contains: options.search } } },
-      { purpose: { contains: options.search } },
-    ];
+    andConditions.push({
+      OR: [
+        { id: { contains: options.search } },
+        { customer: { fullName: { contains: options.search } } },
+        { customer: { customerCode: { contains: options.search } } },
+        { purpose: { contains: options.search } },
+      ],
+    });
   }
+
+  where.AND = andConditions;
 
   const [items, total] = await Promise.all([
     prisma.loanApplication.findMany({
@@ -521,5 +554,203 @@ export async function getLoanApplicationById(caller: AuthenticatedUser, applicat
     throw new NotFoundError("LoanApplication", applicationId);
   }
 
+  if (application.status === "DRAFT" && !isDraftOwner(application, caller.userId)) {
+    throw new ForbiddenError("Draft applications are visible only to the maker who created them");
+  }
+
   return application;
+}
+
+export async function updateLoanApplicationDraft(
+  caller: AuthenticatedUser,
+  applicationId: string,
+  input: z.input<typeof updateDraftApplicationSchema>,
+  files?: UploadedDocumentFile[]
+) {
+  requirePermission(caller, "loan.application.create");
+
+  const parsed = updateDraftApplicationSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid draft update payload");
+  }
+
+  if (files && files.length > 0) {
+    for (const file of files) {
+      validateDocumentAttachmentFile(file.fileName, file.mimeType, file.buffer.length);
+    }
+  }
+
+  const application = await prisma.loanApplication.findUnique({
+    where: { id: applicationId },
+    include: { documents: true },
+  });
+
+  if (!application || application.organizationId !== caller.organizationId) {
+    throw new NotFoundError("LoanApplication", applicationId);
+  }
+
+  if (application.status !== "DRAFT") {
+    throw new ForbiddenError("Only draft loan applications can be edited");
+  }
+
+  if (!caller.isSuperAdmin && !isDraftOwner(application, caller.userId)) {
+    throw new ForbiddenError("Only the maker who created this draft can edit it");
+  }
+
+  const payload = parsed.data;
+  const targetSchemeId = payload.schemeId ?? application.schemeId;
+
+  if (payload.schemeId && payload.schemeId !== application.schemeId) {
+    const scheme = await prisma.loanScheme.findUnique({
+      where: { id: payload.schemeId },
+    });
+    if (!scheme || scheme.organizationId !== caller.organizationId) {
+      throw new NotFoundError("LoanScheme", payload.schemeId);
+    }
+  }
+
+  const nextPrincipal = payload.requestedPrincipal ?? application.requestedPrincipal;
+  const nextTerm = payload.requestedTermMonths ?? application.requestedTermMonths;
+  const nextTotalRepayment = payload.totalRepaymentAmount ?? application.totalRepaymentAmount;
+  const nextPurpose = payload.purpose ?? application.purpose;
+
+  if (Number(nextPrincipal) <= 0) {
+    throw new ValidationError("Requested principal must be greater than zero");
+  }
+
+  if (nextTotalRepayment !== null && Number(nextTotalRepayment) < Number(nextPrincipal)) {
+    throw new ValidationError("Total repayment amount must be greater than or equal to loan amount");
+  }
+
+  const savedPaths: string[] = [];
+  try {
+    const savedDocs: StoredFileMetadata[] = [];
+    if (files && files.length > 0) {
+      for (const file of files) {
+        const stored = await saveLoanApplicationDocument(caller.organizationId, application.id, file);
+        savedPaths.push(stored.storagePath);
+        savedDocs.push(stored);
+      }
+    }
+
+    return await prisma.$transaction(async (tx) => {
+      await tx.loanApplication.update({
+        where: { id: application.id },
+        data: {
+          schemeId: targetSchemeId,
+          requestedPrincipal: nextPrincipal,
+          requestedTermMonths: nextTerm,
+          totalRepaymentAmount: nextTotalRepayment,
+          purpose: nextPurpose,
+        },
+      });
+
+      if (savedDocs.length > 0) {
+        await tx.loanApplicationDocument.createMany({
+          data: savedDocs.map((stored) => ({
+            organizationId: caller.organizationId,
+            applicationId: application.id,
+            fileName: stored.fileName,
+            storagePath: stored.storagePath,
+            mimeType: stored.mimeType,
+            fileSize: stored.fileSize,
+          })),
+        });
+      }
+
+      await recordAuditEvent(
+        {
+          organizationId: caller.organizationId,
+          actorId: caller.userId,
+          action: "loan.application.updated",
+          entityType: "LoanApplication",
+          entityId: application.id,
+          metadata: {
+            updatedFields: Object.keys(payload),
+            addedDocuments: savedDocs.length,
+          },
+        },
+        tx
+      );
+
+      return tx.loanApplication.findUniqueOrThrow({
+        where: { id: application.id },
+        include: {
+          documents: true,
+          customer: true,
+          scheme: true,
+        },
+      });
+    });
+  } catch (err) {
+    for (const path of savedPaths) {
+      await deleteStoredFile(path).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+export async function deleteLoanApplicationDraft(caller: AuthenticatedUser, applicationId: string) {
+  requirePermission(caller, "loan.application.create");
+
+  const application = await prisma.loanApplication.findUnique({
+    where: { id: applicationId },
+    include: {
+      documents: true,
+      disbursements: { select: { id: true } },
+    },
+  });
+
+  if (!application || application.organizationId !== caller.organizationId) {
+    throw new NotFoundError("LoanApplication", applicationId);
+  }
+
+  if (application.status !== "DRAFT") {
+    throw new ForbiddenError("Only draft loan applications can be deleted");
+  }
+
+  if (!caller.isSuperAdmin && !isDraftOwner(application, caller.userId)) {
+    throw new ForbiddenError("Only the maker who created this draft can delete it");
+  }
+
+  if (application.disbursements.length > 0) {
+    throw new ForbiddenError("Cannot delete a loan application with existing disbursements");
+  }
+
+  const docPaths = application.documents.map((d) => d.storagePath);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.loanApplicationDocument.deleteMany({
+      where: {
+        organizationId: caller.organizationId,
+        applicationId: application.id,
+      },
+    });
+
+    await tx.loanApplication.delete({
+      where: { id: application.id },
+    });
+
+    await recordAuditEvent(
+      {
+        organizationId: caller.organizationId,
+        actorId: caller.userId,
+        action: "loan.application.deleted",
+        entityType: "LoanApplication",
+        entityId: application.id,
+        metadata: {
+          customerId: application.customerId,
+          requestedPrincipal: application.requestedPrincipal,
+          deletedDocuments: docPaths.length,
+        },
+      },
+      tx
+    );
+  });
+
+  for (const path of docPaths) {
+    await deleteStoredFile(path).catch(() => {});
+  }
+
+  return { deleted: true, id: application.id };
 }

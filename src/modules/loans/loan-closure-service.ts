@@ -60,7 +60,7 @@ export async function generateSettlementQuote(
   input: z.input<typeof settlementQuoteSchema>
 ) {
   requireOrganizationScope(caller, input.organizationId);
-  requirePermission(caller, "loan.account.read");
+  requireAnyPermission(caller, "loan.account.read", "loan.account.close");
 
   const parsed = settlementQuoteSchema.safeParse(input);
   if (!parsed.success) {
@@ -152,7 +152,7 @@ export async function postLoanClosure(
   input: z.input<typeof closeLoanSchema>
 ) {
   requireOrganizationScope(caller, input.organizationId);
-  requirePermission(caller, "loan.account.manage");
+  requirePermission(caller, "loan.account.close");
 
   const parsed = closeLoanSchema.safeParse(input);
   if (!parsed.success) {
@@ -485,133 +485,15 @@ export async function postLoanClosure(
 }
 
 /**
- * Reopens a closed loan account with elevated authorization.
- * Reverses the closure journal entry, restores loan balance and installment states,
- * and maintains an immutable audit trail.
+ * Closed loan accounts cannot be reopened.
+ * Kept for API compatibility; always rejects reopen attempts.
  */
 export async function reopenLoanClosure(
   caller: AuthenticatedUser,
   input: z.input<typeof reopenClosureSchema>
-) {
+): Promise<never> {
   requireOrganizationScope(caller, input.organizationId);
-  requirePermission(caller, "loan.account.manage");
-
-  const parsed = reopenClosureSchema.safeParse(input);
-  if (!parsed.success) {
-    throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid reopen request");
-  }
-
-  const payload = parsed.data;
-
-  const closure = await prisma.loanClosure.findUnique({
-    where: { id: payload.closureId },
-    include: {
-      loanAccount: {
-        include: {
-          installments: { orderBy: { installmentNumber: "asc" } },
-        },
-      },
-    },
-  });
-
-  if (!closure || closure.organizationId !== payload.organizationId) {
-    throw new NotFoundError("LoanClosure", payload.closureId);
-  }
-
-  if (closure.status === "REOPENED" || closure.isReopened) {
-    throw new ValidationError("This loan closure has already been reopened");
-  }
-
-  if (closure.loanAccount.status !== "CLOSED") {
-    throw new ValidationError("Associated loan account is not currently closed");
-  }
-
-  return prisma.$transaction(async (tx) => {
-    let reopenJournalEntryId: string | null = null;
-
-    // If an accounting journal was posted at closure, reverse it
-    if (closure.journalEntryId) {
-      const reversalJournal = await reverseJournalEntry(
-        caller,
-        {
-          organizationId: payload.organizationId,
-          journalEntryId: closure.journalEntryId,
-          reversalReason: `Reopening loan closure ${closure.closureNumber ?? closure.id}: ${payload.reason}`,
-          businessDate: payload.businessDate ?? closure.asOfDate,
-          idempotencyKey: `REOPEN-CLOSURE-${closure.id}`,
-        },
-        tx
-      );
-      reopenJournalEntryId = reversalJournal.id;
-    }
-
-    // Mark closure record as REOPENED
-    const updatedClosure = await tx.loanClosure.update({
-      where: { id: closure.id },
-      data: {
-        status: "REOPENED",
-        isReopened: true,
-        reopenedAt: new Date(),
-        reopenedById: caller.userId,
-        reopenReason: payload.reason,
-        reopenJournalEntryId,
-      },
-    });
-
-    // Determine next due date from installments
-    let earliestPendingDueDate: Date | null = null;
-    for (const inst of closure.loanAccount.installments) {
-      if (new Decimal(inst.principalPaid).lt(inst.principalDue)) {
-        if (!earliestPendingDueDate || inst.dueDate < earliestPendingDueDate) {
-          earliestPendingDueDate = inst.dueDate;
-        }
-      }
-    }
-
-    // Restore LoanAccount status to ACTIVE and reinstate principal outstanding
-    await tx.loanAccount.update({
-      where: { id: closure.loanAccountId },
-      data: {
-        status: "ACTIVE",
-        principalOutstanding: closure.principalOutstanding,
-        nextDueDate: earliestPendingDueDate,
-      },
-    });
-
-    // Restore installments that were marked PAID at closure
-    // If an installment had principalPaid == 0 prior to closure, revert it to PENDING
-    for (const inst of closure.loanAccount.installments) {
-      if (new Decimal(inst.principalPaid).isZero()) {
-        await tx.repaymentInstallment.update({
-          where: { id: inst.id },
-          data: {
-            status: "PENDING",
-            paidAt: null,
-          },
-        });
-      }
-    }
-
-    await recordAuditEvent(
-      {
-        organizationId: payload.organizationId,
-        actorId: caller.userId,
-        action: "loan.account.reopened",
-        entityType: "LoanClosure",
-        entityId: closure.id,
-        metadata: {
-          closureNumber: closure.closureNumber,
-          loanAccountId: closure.loanAccountId,
-          restoredPrincipal: closure.principalOutstanding,
-          reversalJournalEntryId: reopenJournalEntryId,
-          reason: payload.reason,
-        },
-      },
-      tx
-    );
-
-    return updatedClosure;
-  });
+  throw new ForbiddenError("Closed loan accounts cannot be reopened.");
 }
 
 /**

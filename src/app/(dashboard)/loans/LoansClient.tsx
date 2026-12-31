@@ -35,6 +35,9 @@ import {
   Home,
   Shield,
   ListFilter,
+  Pencil,
+  Trash2,
+  ExternalLink,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -128,6 +131,7 @@ interface ApplicationItem {
   id: string;
   requestedPrincipal: string;
   requestedTermMonths: number;
+  totalRepaymentAmount?: string | null;
   purpose: string;
   businessPurpose?: string | null;
   status: string;
@@ -258,6 +262,7 @@ interface ClosureItem {
 
 interface LoansClientProps {
   currentUserId: string;
+  isSuperAdmin?: boolean;
   userRole?: string;
   userPermissions?: string[];
   summary: {
@@ -282,6 +287,7 @@ interface LoansClientProps {
 
 export function LoansClient({
   currentUserId,
+  isSuperAdmin = false,
   userPermissions,
   summary,
   accounts,
@@ -293,6 +299,7 @@ export function LoansClient({
 }: LoansClientProps) {
   const router = useRouter();
   const canCreateApplication = !userPermissions || userPermissions.includes("loan.application.create");
+  const canCloseLoan = isSuperAdmin || Boolean(userPermissions?.includes("loan.account.close"));
   const [activeTab, setActiveTab] = useState<"portfolio" | "applications" | "approvals" | "disbursements" | "closures">("portfolio");
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -362,6 +369,21 @@ export function LoansClient({
     purpose: "",
   });
   const [applyFiles, setApplyFiles] = useState<File[]>([]);
+  const [applyFormError, setApplyFormError] = useState("");
+  const [editingDraftApp, setEditingDraftApp] = useState<ApplicationItem | null>(null);
+  const [editDraftForm, setEditDraftForm] = useState({
+    schemeId: "",
+    requestedPrincipal: "",
+    requestedTermMonths: "12",
+    totalRepaymentAmount: "",
+    purpose: "",
+  });
+  const [editDraftFiles, setEditDraftFiles] = useState<File[]>([]);
+  const [editDraftError, setEditDraftError] = useState("");
+  const [isUpdatingDraft, setIsUpdatingDraft] = useState(false);
+  const [deletingDraftApp, setDeletingDraftApp] = useState<ApplicationItem | null>(null);
+  const [deleteDraftError, setDeleteDraftError] = useState("");
+  const [isDeletingDraft, setIsDeletingDraft] = useState(false);
   const [decisionNotes, setDecisionNotes] = useState("");
   const [decisionError, setDecisionError] = useState("");
   const [submitPurpose, setSubmitPurpose] = useState("");
@@ -408,8 +430,15 @@ export function LoansClient({
     return matchesSearch && matchesStatus;
   });
 
+  // Draft visibility: only the maker who created a DRAFT can see it until submitted
+  const isOwnDraft = (app: ApplicationItem) =>
+    app.status === "DRAFT" && (app.createdById ?? app.submittedById) === currentUserId;
+  const visibleApplications = applications.filter(
+    (app) => app.status !== "DRAFT" || (app.createdById ?? app.submittedById) === currentUserId
+  );
+
   // Filter applications
-  const filteredApps = applications.filter((app) => {
+  const filteredApps = visibleApplications.filter((app) => {
     return (
       app.customer.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       app.customer.customerCode.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -417,8 +446,8 @@ export function LoansClient({
     );
   });
 
-  const pendingApprovals = applications.filter((app) => app.status === "SUBMITTED");
-  const readyDisbursements = applications.filter(
+  const pendingApprovals = visibleApplications.filter((app) => app.status === "SUBMITTED");
+  const readyDisbursements = visibleApplications.filter(
     (app) => app.status === "APPROVED" && (!app.disbursements || app.disbursements.length === 0)
   );
 
@@ -453,7 +482,7 @@ export function LoansClient({
     };
   };
 
-  const filteredAppraisals = applications.filter((app) => {
+  const filteredAppraisals = visibleApplications.filter((app) => {
     let matchesFilter = true;
     if (appraisalFilter === "PENDING") {
       matchesFilter = app.status === "SUBMITTED";
@@ -481,8 +510,21 @@ export function LoansClient({
   // Handlers
   async function handleCreateApplication(e: React.FormEvent) {
     e.preventDefault();
-    setIsSubmitting(true);
     setErrorMessage("");
+    setApplyFormError("");
+
+    const trimmedPurpose = applyForm.purpose.trim();
+    if (trimmedPurpose.length < 5) {
+      setApplyFormError("Purpose of Loan must be at least 5 characters.");
+      return;
+    }
+
+    if (applyFiles.length === 0) {
+      setApplyFormError("Please attach at least one application or supporting document.");
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
       const formData = new FormData();
       formData.append("customerId", applyForm.customerId);
@@ -490,7 +532,7 @@ export function LoansClient({
       formData.append("requestedPrincipal", parseFloat(applyForm.requestedPrincipal).toFixed(4));
       formData.append("requestedTermMonths", applyForm.requestedTermMonths);
       formData.append("totalRepaymentAmount", parseFloat(applyForm.totalRepaymentAmount || applyForm.requestedPrincipal).toFixed(4));
-      formData.append("purpose", applyForm.purpose);
+      formData.append("purpose", trimmedPurpose);
       for (const f of applyFiles) {
         formData.append("documents", f);
       }
@@ -507,12 +549,111 @@ export function LoansClient({
 
       setIsApplyModalOpen(false);
       setApplyFiles([]);
+      setApplyFormError("");
       setSuccessMessage("Loan application saved as draft successfully.");
       router.refresh();
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : "Submission failed");
+      const msg = err instanceof Error ? err.message : "Submission failed";
+      setApplyFormError(msg);
+      setErrorMessage(msg);
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  // Draft edit & delete handlers
+  function openEditDraftModal(app: ApplicationItem) {
+    setEditingDraftApp(app);
+    setEditDraftForm({
+      schemeId: app.scheme.id,
+      requestedPrincipal: String(parseFloat(app.requestedPrincipal)),
+      requestedTermMonths: String(app.requestedTermMonths),
+      totalRepaymentAmount: app.totalRepaymentAmount
+        ? String(parseFloat(app.totalRepaymentAmount))
+        : String(parseFloat(app.requestedPrincipal)),
+      purpose: app.purpose,
+    });
+    setEditDraftFiles([]);
+    setEditDraftError("");
+  }
+
+  async function handleUpdateDraft(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingDraftApp) return;
+    setEditDraftError("");
+
+    const trimmedPurpose = editDraftForm.purpose.trim();
+    if (trimmedPurpose.length < 5) {
+      setEditDraftError("Purpose of Loan must be at least 5 characters.");
+      return;
+    }
+
+    const principalVal = parseFloat(editDraftForm.requestedPrincipal);
+    if (Number.isNaN(principalVal) || principalVal <= 0) {
+      setEditDraftError("Requested principal must be greater than zero.");
+      return;
+    }
+
+    const totalRepayVal = parseFloat(editDraftForm.totalRepaymentAmount || editDraftForm.requestedPrincipal);
+    if (Number.isNaN(totalRepayVal) || totalRepayVal < principalVal) {
+      setEditDraftError("Total repayment amount must be greater than or equal to loan amount.");
+      return;
+    }
+
+    setIsUpdatingDraft(true);
+    try {
+      const formData = new FormData();
+      formData.append("schemeId", editDraftForm.schemeId);
+      formData.append("requestedPrincipal", principalVal.toFixed(4));
+      formData.append("requestedTermMonths", editDraftForm.requestedTermMonths);
+      formData.append("totalRepaymentAmount", totalRepayVal.toFixed(4));
+      formData.append("purpose", trimmedPurpose);
+      for (const f of editDraftFiles) {
+        formData.append("documents", f);
+      }
+
+      const res = await fetch(`/api/loans/applications/${editingDraftApp.id}`, {
+        method: "PATCH",
+        body: formData,
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to update draft application");
+      }
+
+      setEditingDraftApp(null);
+      setEditDraftFiles([]);
+      setSuccessMessage("Draft loan application updated successfully.");
+      router.refresh();
+    } catch (err: unknown) {
+      setEditDraftError(err instanceof Error ? err.message : "Failed to update draft");
+    } finally {
+      setIsUpdatingDraft(false);
+    }
+  }
+
+  async function handleDeleteDraft() {
+    if (!deletingDraftApp) return;
+    setDeleteDraftError("");
+    setIsDeletingDraft(true);
+    try {
+      const res = await fetch(`/api/loans/applications/${deletingDraftApp.id}`, {
+        method: "DELETE",
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to delete draft application");
+      }
+
+      setDeletingDraftApp(null);
+      setSuccessMessage("Draft loan application deleted successfully.");
+      router.refresh();
+    } catch (err: unknown) {
+      setDeleteDraftError(err instanceof Error ? err.message : "Failed to delete draft");
+    } finally {
+      setIsDeletingDraft(false);
     }
   }
 
@@ -1011,7 +1152,7 @@ export function LoansClient({
                         <Eye className="h-3.5 w-3.5 mr-1" />
                         Schedule
                       </Button>
-                      {account.status === "ACTIVE" && (
+                      {account.status === "ACTIVE" && canCloseLoan && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1068,7 +1209,16 @@ export function LoansClient({
                 filteredApps.map((app) => (
                   <TableRow key={app.id}>
                     <TableCell>
-                      <div className="font-medium text-slate-900">{app.customer.fullName}</div>
+                      <Link
+                        href={`/customers/${app.customer.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-slate-900 hover:text-blue-700 hover:underline inline-flex items-center gap-1"
+                        title="Open full customer profile in a new tab"
+                      >
+                        {app.customer.fullName}
+                        <ExternalLink className="h-3 w-3 text-slate-400" />
+                      </Link>
                       <div className="text-[11px] text-slate-500">{app.customer.customerCode} • {app.customer.phone}</div>
                     </TableCell>
                     <TableCell className="text-xs text-slate-700 font-medium">
@@ -1100,19 +1250,42 @@ export function LoansClient({
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      {app.status === "DRAFT" && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => {
-                            setSelectedApp(app);
-                            setSubmitPurpose(app.purpose);
-                            setIsSubmitModalOpen(true);
-                          }}
-                          className="text-xs"
-                        >
-                          Submit
-                        </Button>
+                      {app.status === "DRAFT" && isOwnDraft(app) && (
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditDraftModal(app)}
+                            title="Edit Draft Application"
+                            aria-label="Edit Draft Application"
+                            className="p-1.5 rounded-md text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 transition-colors"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteDraftError("");
+                              setDeletingDraftApp(app);
+                            }}
+                            title="Delete Draft Application"
+                            aria-label="Delete Draft Application"
+                            className="p-1.5 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 transition-colors"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setSelectedApp(app);
+                              setSubmitPurpose(app.purpose);
+                              setIsSubmitModalOpen(true);
+                            }}
+                            className="text-xs"
+                          >
+                            Submit
+                          </Button>
+                        </div>
                       )}
                       {app.status === "SUBMITTED" && (
                         <Button
@@ -1184,7 +1357,7 @@ export function LoansClient({
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
-                Show All Applications ({applications.length})
+                Show All Applications ({visibleApplications.length})
               </button>
               <button
                 type="button"
@@ -1195,7 +1368,7 @@ export function LoansClient({
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
-                Approved Loans ({applications.filter((a) => a.status === "APPROVED" || a.status === "DISBURSED").length})
+                Approved Loans ({visibleApplications.filter((a) => a.status === "APPROVED" || a.status === "DISBURSED").length})
               </button>
               <button
                 type="button"
@@ -1206,7 +1379,7 @@ export function LoansClient({
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
-                Rejected ({applications.filter((a) => a.status === "REJECTED").length})
+                Rejected ({visibleApplications.filter((a) => a.status === "REJECTED").length})
               </button>
             </div>
 
@@ -1286,8 +1459,18 @@ export function LoansClient({
                           title="Click row to open borrower details & loan application dossier"
                         >
                           <TableCell>
-                            <div className="font-semibold text-slate-900 group-hover:text-blue-700 flex items-center gap-1.5">
-                              {app.customer.fullName}
+                            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                              <Link
+                                href={`/customers/${app.customer.id}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="hover:text-blue-700 hover:underline inline-flex items-center gap-1"
+                                title="Open full customer profile in a new tab"
+                              >
+                                {app.customer.fullName}
+                                <ExternalLink className="h-3 w-3 text-slate-400" />
+                              </Link>
                               {custFull.aadhaarNumber && (
                                 <span title="Aadhaar KYC Verified" className="text-emerald-600">
                                   <Shield className="h-3 w-3" />
@@ -1608,17 +1791,6 @@ export function LoansClient({
                           <FileText className="h-3.5 w-3.5 mr-1" />
                           Certificate
                         </Button>
-                        {closure.status === "POSTED" && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => openReopenModal(closure)}
-                            className="text-xs text-amber-700 hover:bg-amber-50"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5 mr-1" />
-                            Reopen
-                          </Button>
-                        )}
                       </TableCell>
                     </TableRow>
                   ))
@@ -1642,12 +1814,22 @@ export function LoansClient({
                 onClick={() => {
                   setIsApplyModalOpen(false);
                   setApplyFiles([]);
+                  setApplyFormError("");
                 }}
                 className="text-slate-400 hover:text-slate-600"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            {applyFormError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium"
+              >
+                {applyFormError}
+              </div>
+            )}
 
             <form onSubmit={handleCreateApplication} className="space-y-4">
               <div>
@@ -1746,25 +1928,44 @@ export function LoansClient({
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Purpose of Loan</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Purpose of Loan <span className="text-red-500">*</span>
+                </label>
                 <textarea
                   rows={2}
                   required
+                  minLength={5}
                   placeholder="Detail borrower's business or personal loan utilization..."
                   value={applyForm.purpose}
-                  onChange={(e) => setApplyForm({ ...applyForm, purpose: e.target.value })}
+                  onChange={(e) => {
+                    setApplyForm({ ...applyForm, purpose: e.target.value });
+                    if (applyFormError) setApplyFormError("");
+                  }}
                   className="w-full text-sm border rounded-lg p-2 focus:ring-1 focus:ring-blue-500"
                 />
+                {applyForm.purpose.trim().length < 5 && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Minimum 5 characters required ({applyForm.purpose.trim().length}/5).
+                  </p>
+                )}
               </div>
 
               {/* Document Attachments */}
               <div className="pt-2 border-t border-slate-200">
                 <DocumentUploader
                   files={applyFiles}
-                  onChange={setApplyFiles}
-                  label="Attach Application & Supporting Documents"
-                  helperText="Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 400kb per document."
+                  onChange={(files) => {
+                    setApplyFiles(files);
+                    if (files.length > 0 && applyFormError) setApplyFormError("");
+                  }}
+                  label="Attach Application & Supporting Documents *"
+                  helperText="Required: attach at least 1 document. Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 400kb per document."
                 />
+                {applyFiles.length === 0 && (
+                  <p className="text-[11px] text-amber-700 mt-1.5">
+                    At least one supporting document is required before saving this application.
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t">
@@ -1775,15 +1976,256 @@ export function LoansClient({
                   onClick={() => {
                     setIsApplyModalOpen(false);
                     setApplyFiles([]);
+                    setApplyFormError("");
                   }}
                 >
                   Cancel
                 </Button>
-                <Button type="submit" size="sm" disabled={isSubmitting} className="bg-blue-600 text-white">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={isSubmitting}
+                  className="bg-blue-600 text-white"
+                >
                   {isSubmitting ? "Saving..." : "Save Draft Application"}
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* --- MODAL: Edit Draft Loan Application --- */}
+      {editingDraftApp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-xl max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div>
+                <h3 className="font-bold text-slate-900">Edit Draft Loan Application</h3>
+                <p className="text-xs text-slate-500">
+                  {editingDraftApp.customer.fullName} ({editingDraftApp.customer.customerCode})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingDraftApp(null);
+                  setEditDraftFiles([]);
+                  setEditDraftError("");
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {editDraftError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium"
+              >
+                {editDraftError}
+              </div>
+            )}
+
+            <form onSubmit={handleUpdateDraft} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Loan Scheme</label>
+                <select
+                  required
+                  value={editDraftForm.schemeId}
+                  onChange={(e) => {
+                    const s = schemes.find((sc) => sc.id === e.target.value);
+                    const v = s?.versions[0];
+                    setEditDraftForm((prev) => ({
+                      ...prev,
+                      schemeId: e.target.value,
+                      ...(v?.principalAmount ? { requestedPrincipal: String(parseFloat(v.principalAmount)) } : {}),
+                      ...(v?.termMonths ? { requestedTermMonths: String(v.termMonths) } : {}),
+                      ...(v?.totalRepaymentAmount ? { totalRepaymentAmount: String(parseFloat(v.totalRepaymentAmount)) } : {}),
+                    }));
+                  }}
+                  className="w-full text-sm border rounded-lg p-2 focus:ring-1 focus:ring-blue-500"
+                >
+                  {schemes.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Loan Amount (₹)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={editDraftForm.requestedPrincipal}
+                    onChange={(e) => setEditDraftForm({ ...editDraftForm, requestedPrincipal: e.target.value })}
+                    className="w-full text-sm border rounded-lg p-2 focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Term (Months)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="600"
+                    required
+                    value={editDraftForm.requestedTermMonths}
+                    onChange={(e) => setEditDraftForm({ ...editDraftForm, requestedTermMonths: e.target.value })}
+                    className="w-full text-sm border rounded-lg p-2 focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Total Repayment (₹)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={editDraftForm.totalRepaymentAmount}
+                    onChange={(e) => setEditDraftForm({ ...editDraftForm, totalRepaymentAmount: e.target.value })}
+                    className="w-full text-sm border rounded-lg p-2 focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Purpose of Loan <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  minLength={5}
+                  value={editDraftForm.purpose}
+                  onChange={(e) => {
+                    setEditDraftForm({ ...editDraftForm, purpose: e.target.value });
+                    if (editDraftError) setEditDraftError("");
+                  }}
+                  className="w-full text-sm border rounded-lg p-2 focus:ring-1 focus:ring-blue-500"
+                />
+                {editDraftForm.purpose.trim().length < 5 && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Minimum 5 characters required ({editDraftForm.purpose.trim().length}/5).
+                  </p>
+                )}
+              </div>
+
+              {editingDraftApp.documents && editingDraftApp.documents.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-slate-200">
+                  <p className="text-xs font-semibold text-slate-700">
+                    Currently Attached Documents ({editingDraftApp.documents.length})
+                  </p>
+                  <ul className="space-y-1 text-xs">
+                    {editingDraftApp.documents.map((doc) => (
+                      <li
+                        key={doc.id}
+                        className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5"
+                      >
+                        <span className="truncate text-slate-700">{doc.fileName}</span>
+                        <a
+                          href={`/api/loans/applications/${editingDraftApp.id}/documents/${doc.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 hover:underline font-medium shrink-0 ml-2"
+                        >
+                          View
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-200">
+                <DocumentUploader
+                  files={editDraftFiles}
+                  onChange={setEditDraftFiles}
+                  label="Add More Supporting Documents (optional)"
+                  helperText="Accepted formats: Images (JPG, PNG, WEBP), PDF, DOC, DOCX. Max 400kb per document."
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setEditingDraftApp(null);
+                    setEditDraftFiles([]);
+                    setEditDraftError("");
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={isUpdatingDraft} className="bg-blue-600 text-white">
+                  {isUpdatingDraft ? "Saving..." : "Save Changes"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* --- MODAL: Delete Draft Loan Application Confirmation --- */}
+      {deletingDraftApp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-full bg-rose-100 text-rose-600 shrink-0">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="flex-1">
+                <h3 className="font-bold text-slate-900">Delete Draft Application?</h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  This will permanently delete the draft loan application for{" "}
+                  <strong>{deletingDraftApp.customer.fullName}</strong> (₹
+                  {parseFloat(deletingDraftApp.requestedPrincipal).toLocaleString("en-IN", {
+                    minimumFractionDigits: 2,
+                  })}
+                  ) and any attached draft documents.
+                </p>
+              </div>
+            </div>
+
+            {deleteDraftError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium"
+              >
+                {deleteDraftError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isDeletingDraft}
+                onClick={() => {
+                  setDeletingDraftApp(null);
+                  setDeleteDraftError("");
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isDeletingDraft}
+                onClick={handleDeleteDraft}
+                className="bg-rose-600 hover:bg-rose-700 text-white"
+              >
+                {isDeletingDraft ? "Deleting..." : "Delete Draft"}
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -1951,6 +2393,20 @@ export function LoansClient({
                 {/* TAB 1: BORROWER KYC & PROFILE */}
                 {appraisalModalTab === "dossier" && (
                   <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/70 border border-blue-200 rounded-lg px-3.5 py-2.5 text-xs">
+                      <span className="text-blue-900 font-medium">
+                        Need to inspect all customer KYC documents and complete dossier?
+                      </span>
+                      <Link
+                        href={`/customers/${custFull.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors"
+                      >
+                        View Full Profile &amp; Documents
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       {/* Personal Info */}
                       <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2.5 text-xs">
