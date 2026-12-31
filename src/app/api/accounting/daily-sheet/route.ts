@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const businessDate = searchParams.get("businessDate") || getTodayBusinessDate();
     const branchId = searchParams.get("branchId") || undefined;
-    const cashAccountId = searchParams.get("cashAccountId") || undefined;
+    const cashAccountId = searchParams.get("cashAccountId") || "ALL";
 
     const result = await getDailySheet(user, {
       organizationId: user.organizationId,
@@ -54,6 +54,7 @@ export async function POST(req: NextRequest) {
         businessDate: body.businessDate || getTodayBusinessDate(),
         openingBalance: body.openingBalance,
         notes: body.notes,
+        useUnifiedTotals: body.useUnifiedTotals === true || body.cashAccountId === "ALL",
       });
       return NextResponse.json({ success: true, record }, { status: 200 });
     }
@@ -64,6 +65,7 @@ export async function POST(req: NextRequest) {
       cashAccountId: body.cashAccountId,
       businessDate: body.businessDate || getTodayBusinessDate(),
       notes: body.notes,
+      useUnifiedTotals: body.useUnifiedTotals === true || body.cashAccountId === "ALL",
     });
 
     return NextResponse.json({ success: true, record }, { status: 200 });

@@ -28,6 +28,7 @@ export interface DaybookFilter {
   page?: number;
   pageSize?: number;
   sortOrder?: "asc" | "desc";
+  groupBy?: "recordedDate" | "businessDate";
 }
 
 export interface DaybookVoucherLine {
@@ -46,6 +47,7 @@ export interface DaybookVoucher {
   id: string;
   entryNumber: string;
   businessDate: string;
+  recordedDate?: string;
   postingDate: string;
   createdAt: string;
   sourceModule: string;
@@ -196,6 +198,7 @@ export interface FinalizeDailySheetCommand {
   cashAccountId: string;
   businessDate: string;
   notes?: string;
+  useUnifiedTotals?: boolean;
 }
 
 export interface SetInitialOpeningBalanceCommand {
@@ -204,6 +207,7 @@ export interface SetInitialOpeningBalanceCommand {
   businessDate: string;
   openingBalance: string | number;
   notes?: string;
+  useUnifiedTotals?: boolean;
 }
 
 export interface InternalTransferCommand {
@@ -229,6 +233,15 @@ export async function getDaybook(caller: AuthenticatedUser, filter: DaybookFilte
   const pageSize = Math.min(500, Math.max(1, filter.pageSize || 100));
   const skip = (page - 1) * pageSize;
   const sortDirection = filter.sortOrder === "desc" ? "desc" : "asc";
+  const groupByRecordedDate = filter.groupBy === "recordedDate";
+
+  const istDateFormatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const toIstCalendarDate = (date: Date): string => istDateFormatter.format(date);
 
   const where: Prisma.JournalEntryWhereInput = {
     organizationId: filter.organizationId,
@@ -238,14 +251,32 @@ export async function getDaybook(caller: AuthenticatedUser, filter: DaybookFilte
     where.branchId = filter.branchId;
   }
 
-  // Business Date / Range filter
-  if (filter.businessDate) {
-    where.businessDate = filter.businessDate;
-  } else if (filter.startDate || filter.endDate) {
-    where.businessDate = {
-      ...(filter.startDate ? { gte: filter.startDate } : {}),
-      ...(filter.endDate ? { lte: filter.endDate } : {}),
-    };
+  // Date / Range filter: recordedDate filters actual createdAt in IST; businessDate filters value date
+  if (groupByRecordedDate) {
+    if (filter.businessDate && isValidCalendarDate(filter.businessDate)) {
+      where.createdAt = {
+        gte: new Date(`${filter.businessDate}T00:00:00.000+05:30`),
+        lte: new Date(`${filter.businessDate}T23:59:59.999+05:30`),
+      };
+    } else if (filter.startDate || filter.endDate) {
+      where.createdAt = {
+        ...(filter.startDate && isValidCalendarDate(filter.startDate)
+          ? { gte: new Date(`${filter.startDate}T00:00:00.000+05:30`) }
+          : {}),
+        ...(filter.endDate && isValidCalendarDate(filter.endDate)
+          ? { lte: new Date(`${filter.endDate}T23:59:59.999+05:30`) }
+          : {}),
+      };
+    }
+  } else {
+    if (filter.businessDate) {
+      where.businessDate = filter.businessDate;
+    } else if (filter.startDate || filter.endDate) {
+      where.businessDate = {
+        ...(filter.startDate ? { gte: filter.startDate } : {}),
+        ...(filter.endDate ? { lte: filter.endDate } : {}),
+      };
+    }
   }
 
   // Voucher Number filter
@@ -309,10 +340,9 @@ export async function getDaybook(caller: AuthenticatedUser, filter: DaybookFilte
           select: { id: true, entryNumber: true, businessDate: true, reversalReason: true },
         },
       },
-      orderBy: [
-        { businessDate: sortDirection },
-        { entryNumber: sortDirection },
-      ],
+      orderBy: groupByRecordedDate
+        ? [{ createdAt: sortDirection }, { entryNumber: sortDirection }]
+        : [{ businessDate: sortDirection }, { entryNumber: sortDirection }],
       skip,
       take: pageSize,
     }),
@@ -339,6 +369,7 @@ export async function getDaybook(caller: AuthenticatedUser, filter: DaybookFilte
       id: e.id,
       entryNumber: e.entryNumber,
       businessDate: e.businessDate,
+      recordedDate: toIstCalendarDate(e.createdAt),
       postingDate: e.postingDate.toISOString(),
       createdAt: e.createdAt.toISOString(),
       sourceModule: e.sourceModule,
@@ -366,12 +397,13 @@ export async function getDaybook(caller: AuthenticatedUser, filter: DaybookFilte
     };
   });
 
-  // Group by businessDate (only including dates where transactions exist)
+  // Group by actual recorded date (IST createdAt) in recordedDate mode, or businessDate otherwise
   const groupsByDate = new Map<string, DaybookVoucher[]>();
   for (const v of vouchers) {
-    const list = groupsByDate.get(v.businessDate) || [];
+    const groupKey = groupByRecordedDate ? v.recordedDate || v.businessDate : v.businessDate;
+    const list = groupsByDate.get(groupKey) || [];
     list.push(v);
-    groupsByDate.set(v.businessDate, list);
+    groupsByDate.set(groupKey, list);
   }
 
   const dateGroups: DaybookDateGroup[] = [];
@@ -1341,6 +1373,26 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
 
   if (isUnifiedSheet) {
     openingBalance = new Decimal(aggregateOpening.toStorageString());
+    if (selectedCashAccount) {
+      const todayRecord = await prisma.dailyCashRecord.findUnique({
+        where: {
+          organizationId_cashAccountId_businessDate: {
+            organizationId: filter.organizationId,
+            cashAccountId: selectedCashAccount.id,
+            businessDate: filter.businessDate,
+          },
+        },
+        include: {
+          finalizedBy: { select: { fullName: true, username: true } },
+        },
+      });
+      if (todayRecord) {
+        isFinalized = todayRecord.isFinalized;
+        isInitial = todayRecord.isInitial;
+        finalizedAt = todayRecord.finalizedAt?.toISOString() || null;
+        finalizedBy = todayRecord.finalizedBy?.fullName || todayRecord.finalizedBy?.username || null;
+      }
+    }
   } else if (selectedCashAccount) {
     const openingInfo = await calculateOpeningBalanceAsOfDate(
       filter.organizationId,
@@ -1587,7 +1639,7 @@ export async function finalizeDailySheet(
   const sheet = await getDailySheet(caller, {
     organizationId: command.organizationId,
     businessDate: command.businessDate,
-    cashAccountId: command.cashAccountId,
+    cashAccountId: command.useUnifiedTotals ? "ALL" : command.cashAccountId,
   });
 
   const record = await prisma.dailyCashRecord.upsert({
@@ -1654,7 +1706,7 @@ export async function setInitialDailyOpeningBalance(
   const sheet = await getDailySheet(caller, {
     organizationId: command.organizationId,
     businessDate: command.businessDate,
-    cashAccountId: command.cashAccountId,
+    cashAccountId: command.useUnifiedTotals ? "ALL" : command.cashAccountId,
   });
 
   const receivedDec = new Decimal(sheet.summary.totalReceived);

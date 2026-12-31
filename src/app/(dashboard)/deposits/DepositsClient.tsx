@@ -3,6 +3,8 @@
 import React, { useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Decimal from "decimal.js";
+import { getTodayBusinessDate } from "@/lib/dates/dates";
+import { printElementById } from "@/lib/print/print-element";
 import {
   Wallet,
   PlusCircle,
@@ -649,7 +651,7 @@ export function DepositsClient({
     setSuccessMsg(null);
 
     const amountToPay = customAmounts[installmentNumber] || defaultAmount;
-    const dateToPay = customDates[installmentNumber] || defaultDueDate.slice(0, 10);
+    const dateToPay = customDates[installmentNumber] || getTodayBusinessDate();
 
     try {
       const res = await fetch(`/api/term-deposits/accounts/${activeRdAccount.id}/rd-installments`, {
@@ -911,7 +913,7 @@ export function DepositsClient({
         displaySl: inst.installmentNumber || index + 1,
         monthName,
         defaultDateStr,
-        enteredDate: customDates[inst.installmentNumber] || defaultDateStr,
+        enteredDate: customDates[inst.installmentNumber] || getTodayBusinessDate(),
         enteredAmount: customAmounts[inst.installmentNumber] || inst.amountDue,
         runningTotal: isPaid ? runningTotal : runningTotal + instAmount,
         isPaid,
@@ -1731,7 +1733,12 @@ export function DepositsClient({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => window.print()}
+                    onClick={() =>
+                      void printElementById(
+                        "printable-fd-certificate",
+                        `FD-Certificate-${activeFdAccount?.accountNumber || selectedFdCustomer.customerCode}`
+                      )
+                    }
                     className="border-slate-300 hover:bg-slate-100 font-bold text-xs flex items-center gap-1.5"
                   >
                     <Printer className="h-4 w-4 text-slate-600" />

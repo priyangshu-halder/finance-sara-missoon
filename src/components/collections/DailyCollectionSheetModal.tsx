@@ -3,6 +3,7 @@
 import React from "react";
 import { Printer, X, Download, FileSpreadsheet, Calendar, Users, Phone, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { printElementById } from "@/lib/print/print-element";
 
 export interface SheetClientItem {
   id: string;
@@ -81,11 +82,11 @@ export function DailyCollectionSheetModal({
   }, 0);
 
   const handlePrint = () => {
-    window.print();
+    void printElementById("printable-collection-sheet", `Daily-Collection-Sheet-${selectedDate}`);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:static print:overflow-visible">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-xs overflow-y-auto print:inset-auto print:p-0 print:bg-white print:static print:overflow-visible print:backdrop-blur-none">
       <div className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl text-slate-900 border border-slate-200 overflow-hidden print:max-w-none print:max-h-none print:shadow-none print:border-none print:rounded-none">
         
         {/* Modal Controls Header - Hidden on Print */}

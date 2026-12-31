@@ -25,6 +25,7 @@ export default async function CollectionsPage() {
     getOverdueQueue(user, {}),
     prisma.cashAccount.findMany({
       where: { organizationId: user.organizationId, isActive: true },
+      orderBy: [{ accountType: "desc" }, { code: "asc" }],
       select: {
         id: true,
         code: true,

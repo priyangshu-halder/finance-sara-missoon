@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import Decimal from "decimal.js";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Clock,
   Search,
   CheckCircle2,
   AlertTriangle,
@@ -34,6 +34,8 @@ import {
   PrintableReceiptModal,
   PrintableReceiptData,
 } from "@/components/collections/PrintableReceiptModal";
+import { getTodayBusinessDate } from "@/lib/dates/dates";
+import { toDecimal } from "@/lib/money/money";
 
 interface CashAccountItem {
   id: string;
@@ -71,6 +73,9 @@ export interface DueLoanItem {
     id: string;
     installmentNumber: number;
     dueDate: string;
+    latestDueDate?: string;
+    overdueCount?: number;
+    installmentNumbers?: number[];
     principalDue: string;
     interestDue: string;
     totalDue: string;
@@ -102,9 +107,9 @@ export function DueCollectionClient({
   orgInfo,
 }: DueCollectionClientProps) {
   const router = useRouter();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayBusinessDate();
 
-  const [agingFilter, setAgingFilter] = useState<"ALL" | "TODAY" | "1_30" | "31_60" | "61_PLUS">("ALL");
+  const [agingFilter, setAgingFilter] = useState<"ALL" | "1_30" | "31_60" | "61_PLUS">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("ALL");
   const [defaultCashAccountId] = useState(
@@ -131,8 +136,37 @@ export function DueCollectionClient({
   // Checkbox selections for bulk collection
   const [selectedLoanIds, setSelectedLoanIds] = useState<Set<string>>(new Set());
 
-  // Tracking collected loans
+  // Sync row amounts when a loan's server remainingDue changes (e.g. after partial collection),
+  // without overwriting in-progress edits on unrelated rows.
+  const prevServerDueRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const prevServerDue = prevServerDueRef.current;
+    const nextServerDue: Record<string, string> = {};
+    for (const l of initialLoans) {
+      nextServerDue[l.id] = l.installment.remainingDue;
+    }
+
+    setRowAmounts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const l of initialLoans) {
+        if (prevServerDue[l.id] !== undefined && prevServerDue[l.id] !== l.installment.remainingDue) {
+          next[l.id] = l.installment.remainingDue;
+          changed = true;
+        } else if (next[l.id] === undefined) {
+          next[l.id] = l.installment.remainingDue;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    prevServerDueRef.current = nextServerDue;
+  }, [initialLoans]);
+
+  // Tracking collected loans (full vs partial)
   const [collectedMap, setCollectedMap] = useState<Record<string, { amount: string; receiptNo: string }>>({});
+  const [partialCollectedMap, setPartialCollectedMap] = useState<Record<string, { amount: string; remaining: string; receiptNo: string }>>({});
   const [activeReceipt, setActiveReceipt] = useState<PrintableReceiptData | null>(null);
   const [submittingLoanId, setSubmittingLoanId] = useState<string | null>(null);
   const [isBulkCollecting, setIsBulkCollecting] = useState(false);
@@ -140,14 +174,14 @@ export function DueCollectionClient({
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
-  // Filtering loans
+  // Filtering loans (strictly previous dates due)
   const filteredLoans = initialLoans.filter((l) => {
+    if (l.installment.dueDate >= todayStr) return false;
+
     // Aging filter
     const dpd = l.installment.daysPastDue;
     let matchesAging = true;
-    if (agingFilter === "TODAY") {
-      matchesAging = dpd === 0 || l.installment.dueDate === todayStr;
-    } else if (agingFilter === "1_30") {
+    if (agingFilter === "1_30") {
       matchesAging = dpd >= 1 && dpd <= 30;
     } else if (agingFilter === "31_60") {
       matchesAging = dpd >= 31 && dpd <= 60;
@@ -191,9 +225,15 @@ export function DueCollectionClient({
 
   async function handleCollectSingle(loan: DueLoanItem) {
     const amountStr = rowAmounts[loan.id] || loan.installment.remainingDue;
-    const amountNum = parseFloat(amountStr);
+    let amountDec: Decimal;
+    try {
+      amountDec = toDecimal(amountStr);
+    } catch {
+      setErrorMessage(`Please enter a valid collection amount for ${loan.customer.fullName}`);
+      return;
+    }
 
-    if (isNaN(amountNum) || amountNum <= 0) {
+    if (amountDec.lte(0)) {
       setErrorMessage(`Please enter a valid collection amount for ${loan.customer.fullName}`);
       return;
     }
@@ -210,6 +250,7 @@ export function DueCollectionClient({
     try {
       const mode = rowModes[loan.id] || "CASH";
       const receiptNo = `REC-DUE-${Date.now().toString().slice(-6)}`;
+      const currentDueDec = toDecimal(loan.installment.remainingDue);
 
       const res = await fetch("/api/collections/receipts", {
         method: "POST",
@@ -219,7 +260,7 @@ export function DueCollectionClient({
           cashAccountId: defaultCashAccountId,
           receiptNumber: receiptNo,
           businessDate: todayStr,
-          amount: amountNum.toFixed(4),
+          amount: amountDec.toFixed(4),
           paymentMethod: mode === "NETBANKING" ? "BANK_TRANSFER" : mode,
           reference: `DUE_COLLECTION_${todayStr}`,
         }),
@@ -230,10 +271,33 @@ export function DueCollectionClient({
         throw new Error(data.error?.message || "Failed to record due collection");
       }
 
-      setCollectedMap((prev) => ({
-        ...prev,
-        [loan.id]: { amount: amountNum.toFixed(2), receiptNo },
-      }));
+      const remainingAfter = Decimal.max(0, currentDueDec.minus(amountDec));
+      const isFullCollection = remainingAfter.isZero();
+
+      if (isFullCollection) {
+        setCollectedMap((prev) => ({
+          ...prev,
+          [loan.id]: { amount: amountDec.toFixed(2), receiptNo },
+        }));
+        setPartialCollectedMap((prev) => {
+          const next = { ...prev };
+          delete next[loan.id];
+          return next;
+        });
+      } else {
+        setPartialCollectedMap((prev) => ({
+          ...prev,
+          [loan.id]: {
+            amount: amountDec.toFixed(2),
+            remaining: remainingAfter.toFixed(2),
+            receiptNo,
+          },
+        }));
+        setRowAmounts((prev) => ({
+          ...prev,
+          [loan.id]: remainingAfter.toFixed(2),
+        }));
+      }
 
       // Deselect if in selection
       setSelectedLoanIds((prev) => {
@@ -246,10 +310,10 @@ export function DueCollectionClient({
       const timeStr = now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
       const alloc = data.result?.allocations?.[0];
       const principalRepaid = alloc?.principalAmount
-        ? parseFloat(alloc.principalAmount).toFixed(2)
-        : amountNum.toFixed(2);
+        ? toDecimal(alloc.principalAmount).toFixed(2)
+        : amountDec.toFixed(2);
       const interestRepaid = alloc?.interestAmount
-        ? parseFloat(alloc.interestAmount).toFixed(2)
+        ? toDecimal(alloc.interestAmount).toFixed(2)
         : "0.00";
 
       setActiveReceipt({
@@ -264,12 +328,16 @@ export function DueCollectionClient({
         loanNo: loan.loanAccountNumber,
         loanId: loan.id.slice(0, 8).toUpperCase(),
         paymentMode: mode,
-        amountReceived: amountNum.toFixed(2),
+        amountReceived: amountDec.toFixed(2),
         principalRepaid,
         interestRepaid,
       });
 
-      setSuccessMessage(`Due collection of ₹${amountNum.toLocaleString("en-IN")} recorded for ${loan.customer.fullName}`);
+      setSuccessMessage(
+        isFullCollection
+          ? `Full due collection of ₹${amountDec.toNumber().toLocaleString("en-IN", { minimumFractionDigits: 2 })} recorded for ${loan.customer.fullName}`
+          : `Partial collection of ₹${amountDec.toNumber().toLocaleString("en-IN", { minimumFractionDigits: 2 })} recorded for ${loan.customer.fullName}. Remaining overdue: ₹${remainingAfter.toNumber().toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+      );
       router.refresh();
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Error collecting due");
@@ -292,13 +360,21 @@ export function DueCollectionClient({
     setSuccessMessage("");
 
     let successCount = 0;
-    let totalCollectedNum = 0;
+    let totalCollectedDec = new Decimal(0);
 
     for (let i = 0; i < loansToCollect.length; i++) {
       const loan = loansToCollect[i];
-      const amountNum = parseFloat(rowAmounts[loan.id] || loan.installment.remainingDue);
+      let amountDec: Decimal;
+      try {
+        amountDec = toDecimal(rowAmounts[loan.id] || loan.installment.remainingDue);
+      } catch {
+        continue;
+      }
+      if (amountDec.lte(0)) continue;
+
       const mode = rowModes[loan.id] || "CASH";
       const receiptNo = `REC-BULK-${Date.now().toString().slice(-6)}-${i + 1}`;
+      const currentDueDec = toDecimal(loan.installment.remainingDue);
 
       setBulkProgress({ current: i + 1, total: loansToCollect.length });
 
@@ -311,7 +387,7 @@ export function DueCollectionClient({
             cashAccountId: defaultCashAccountId,
             receiptNumber: receiptNo,
             businessDate: todayStr,
-            amount: amountNum.toFixed(4),
+            amount: amountDec.toFixed(4),
             paymentMethod: mode === "NETBANKING" ? "BANK_TRANSFER" : mode,
             reference: `BULK_DUE_COLLECTION_${todayStr}`,
           }),
@@ -319,11 +395,27 @@ export function DueCollectionClient({
 
         if (res.ok) {
           successCount++;
-          totalCollectedNum += amountNum;
-          setCollectedMap((prev) => ({
-            ...prev,
-            [loan.id]: { amount: amountNum.toFixed(2), receiptNo },
-          }));
+          totalCollectedDec = totalCollectedDec.plus(amountDec);
+          const remainingAfter = Decimal.max(0, currentDueDec.minus(amountDec));
+          if (remainingAfter.isZero()) {
+            setCollectedMap((prev) => ({
+              ...prev,
+              [loan.id]: { amount: amountDec.toFixed(2), receiptNo },
+            }));
+          } else {
+            setPartialCollectedMap((prev) => ({
+              ...prev,
+              [loan.id]: {
+                amount: amountDec.toFixed(2),
+                remaining: remainingAfter.toFixed(2),
+                receiptNo,
+              },
+            }));
+            setRowAmounts((prev) => ({
+              ...prev,
+              [loan.id]: remainingAfter.toFixed(2),
+            }));
+          }
         }
       } catch (err) {
         console.error("Bulk collect error on loan", loan.id, err);
@@ -334,40 +426,15 @@ export function DueCollectionClient({
     setBulkProgress(null);
     setSelectedLoanIds(new Set());
     setSuccessMessage(
-      `Successfully processed ${successCount} of ${loansToCollect.length} collections (Total: ₹${totalCollectedNum.toLocaleString("en-IN", { minimumFractionDigits: 2 })})`
+      `Successfully processed ${successCount} of ${loansToCollect.length} collections (Total: ₹${totalCollectedDec.toNumber().toLocaleString("en-IN", { minimumFractionDigits: 2 })})`
     );
     router.refresh();
   }
 
+  const previousDateLoans = initialLoans.filter((l) => l.installment.dueDate < todayStr);
+
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      {/* Top Banner */}
-      <div className="bg-slate-900 text-white rounded-xl p-6 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-900/60 text-[11px] font-semibold tracking-wider uppercase mb-2 text-amber-200">
-            <Clock className="h-3 w-3" />
-            Arrears & Installment Recovery
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight">Due Collection</h1>
-          <p className="text-xs text-slate-300 mt-1 max-w-2xl">
-            Collect scheduled installments and overdue arrears directly. Support for bulk selection and instantaneous receipt generation.
-          </p>
-        </div>
-
-        {selectedLoanIds.size > 0 && (
-          <Button
-            size="sm"
-            disabled={isBulkCollecting}
-            onClick={handleBulkCollect}
-            className="bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-md"
-          >
-            {isBulkCollecting
-              ? `Processing (${bulkProgress?.current}/${bulkProgress?.total})...`
-              : `Collect Selected (${selectedLoanIds.size})`}
-          </Button>
-        )}
-      </div>
-
+    <div className="space-y-4 max-w-7xl mx-auto">
       {/* Notifications */}
       {successMessage && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-lg text-xs flex items-center justify-between">
@@ -397,15 +464,7 @@ export function DueCollectionClient({
             agingFilter === "ALL" ? "bg-slate-900 text-white shadow-xs" : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
           }`}
         >
-          All Dues ({initialLoans.length})
-        </button>
-        <button
-          onClick={() => setAgingFilter("TODAY")}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-            agingFilter === "TODAY" ? "bg-amber-600 text-white shadow-xs" : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
-          }`}
-        >
-          Due Today ({initialLoans.filter((l) => l.installment.daysPastDue === 0 || l.installment.dueDate === todayStr).length})
+          All Overdue ({previousDateLoans.length})
         </button>
         <button
           onClick={() => setAgingFilter("1_30")}
@@ -413,7 +472,7 @@ export function DueCollectionClient({
             agingFilter === "1_30" ? "bg-rose-600 text-white shadow-xs" : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
           }`}
         >
-          Overdue 1-30 Days ({initialLoans.filter((l) => l.installment.daysPastDue >= 1 && l.installment.daysPastDue <= 30).length})
+          Overdue 1-30 Days ({previousDateLoans.filter((l) => l.installment.daysPastDue >= 1 && l.installment.daysPastDue <= 30).length})
         </button>
         <button
           onClick={() => setAgingFilter("31_60")}
@@ -421,7 +480,7 @@ export function DueCollectionClient({
             agingFilter === "31_60" ? "bg-rose-700 text-white shadow-xs" : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
           }`}
         >
-          Overdue 31-60 Days ({initialLoans.filter((l) => l.installment.daysPastDue >= 31 && l.installment.daysPastDue <= 60).length})
+          Overdue 31-60 Days ({previousDateLoans.filter((l) => l.installment.daysPastDue >= 31 && l.installment.daysPastDue <= 60).length})
         </button>
         <button
           onClick={() => setAgingFilter("61_PLUS")}
@@ -429,7 +488,7 @@ export function DueCollectionClient({
             agingFilter === "61_PLUS" ? "bg-red-800 text-white shadow-xs" : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
           }`}
         >
-          Overdue 61+ Days ({initialLoans.filter((l) => l.installment.daysPastDue > 60).length})
+          Overdue 61+ Days ({previousDateLoans.filter((l) => l.installment.daysPastDue > 60).length})
         </button>
       </div>
 
@@ -463,6 +522,18 @@ export function DueCollectionClient({
           </div>
         </div>
 
+        {selectedLoanIds.size > 0 && (
+          <Button
+            size="sm"
+            disabled={isBulkCollecting}
+            onClick={handleBulkCollect}
+            className="bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-sm shrink-0"
+          >
+            {isBulkCollecting
+              ? `Processing (${bulkProgress?.current}/${bulkProgress?.total})...`
+              : `Collect Selected (${selectedLoanIds.size})`}
+          </Button>
+        )}
       </div>
 
       {/* Due Collection Table */}
@@ -487,7 +558,8 @@ export function DueCollectionClient({
           <span className="text-[11px] text-slate-500">
             Total Dues: ₹
             {filteredLoans
-              .reduce((sum, l) => sum + parseFloat(l.installment.remainingDue), 0)
+              .reduce((sum, l) => sum.plus(toDecimal(l.installment.remainingDue)), new Decimal(0))
+              .toNumber()
               .toLocaleString("en-IN", { minimumFractionDigits: 2 })}
           </span>
         </div>
@@ -511,7 +583,7 @@ export function DueCollectionClient({
             {filteredLoans.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={10} className="p-0">
-                  <TableEmptyState message="No pending dues or overdue installments found matching the selected filters." />
+                  <TableEmptyState message="No previous-date overdue installments found matching the selected filters." />
                 </TableCell>
               </TableRow>
             ) : (
@@ -568,24 +640,36 @@ export function DueCollectionClient({
                     <TableCell>
                       <div className="text-xs font-medium text-slate-800">
                         {new Date(loan.installment.dueDate).toLocaleDateString("en-IN")}
+                        {(loan.installment.overdueCount || 1) > 1 && loan.installment.latestDueDate
+                          ? ` – ${new Date(loan.installment.latestDueDate).toLocaleDateString("en-IN")}`
+                          : ""}
                       </div>
                       <div className="text-[10px] text-slate-400">
-                        Installment #{loan.installment.installmentNumber}
+                        {(loan.installment.overdueCount || 1) > 1
+                          ? `${loan.installment.overdueCount} overdue installments${
+                              loan.installment.installmentNumbers?.length
+                                ? ` (#${loan.installment.installmentNumbers[0]}–#${
+                                    loan.installment.installmentNumbers[
+                                      loan.installment.installmentNumbers.length - 1
+                                    ]
+                                  })`
+                                : ""
+                            }`
+                          : `Installment #${loan.installment.installmentNumber}`}
                       </div>
                     </TableCell>
                     <TableCell>
-                      {dpd === 0 || loan.installment.dueDate === todayStr ? (
-                        <Badge variant="warning" className="text-[10px]">
-                          Due Today
-                        </Badge>
-                      ) : (
-                        <Badge variant="danger" className="text-[10px]">
-                          {dpd} Days Overdue
-                        </Badge>
-                      )}
+                      <Badge variant="danger" className="text-[10px]">
+                        {dpd} Days Overdue
+                      </Badge>
                     </TableCell>
                     <TableCell className="text-xs font-bold text-slate-900">
-                      ₹{parseFloat(loan.installment.remainingDue).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      ₹{toDecimal(loan.installment.remainingDue).toNumber().toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      {partialCollectedMap[loan.id] && !collected && (
+                        <div className="text-[10px] font-medium text-amber-700 mt-0.5">
+                          Partial paid: ₹{toDecimal(partialCollectedMap[loan.id]!.amount).toNumber().toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell>
                       {collected ? (

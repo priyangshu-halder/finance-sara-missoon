@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import {
-  BookOpen,
   Calendar,
   Filter,
   Download,
@@ -19,7 +18,7 @@ import {
   Layers,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { formatDisplayDate } from "@/lib/dates/dates";
+import { formatDisplayDate, getTodayBusinessDate } from "@/lib/dates/dates";
 
 export interface DaybookVoucherLine {
   id: string;
@@ -37,6 +36,7 @@ export interface DaybookVoucher {
   id: string;
   entryNumber: string;
   businessDate: string;
+  recordedDate?: string;
   postingDate: string;
   createdAt: string;
   sourceModule: string;
@@ -123,7 +123,7 @@ export default function DaybookClient({
   const [search, setSearch] = useState(initialFilters.search || "");
   const [accountId, setAccountId] = useState(initialFilters.accountId || "ALL");
   const [status, setStatus] = useState(initialFilters.status || "ALL");
-  const [sortOrder, setSortOrder] = useState(initialFilters.sortOrder || "asc");
+  const [sortOrder, setSortOrder] = useState(initialFilters.sortOrder || "desc");
 
   // Inline expanded vouchers state (voucher ID -> boolean)
   const [expandedVouchers, setExpandedVouchers] = useState<Record<string, boolean>>({});
@@ -159,20 +159,32 @@ export default function DaybookClient({
     }).format(val);
   };
 
-  // Helper for quick date range buttons
+  const formatRecordedTime = (isoString: string) => {
+    const date = new Date(isoString);
+    if (isNaN(date.getTime())) return "—";
+    return date.toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+      timeZone: "Asia/Kolkata",
+    });
+  };
+
+  // Helper for quick date range buttons (IST calendar dates)
   const applyQuickDate = (type: "today" | "yesterday" | "this_month" | "all_time") => {
-    const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
+    const todayStr = getTodayBusinessDate();
+    const [ty, tm, td] = todayStr.split("-").map(Number);
 
     if (type === "today") {
       window.location.href = `/accounting?tab=daybook&startDate=${todayStr}&endDate=${todayStr}`;
     } else if (type === "yesterday") {
-      const y = new Date(now);
-      y.setDate(y.getDate() - 1);
+      const y = new Date(Date.UTC(ty, tm - 1, td));
+      y.setUTCDate(y.getUTCDate() - 1);
       const yStr = y.toISOString().slice(0, 10);
       window.location.href = `/accounting?tab=daybook&startDate=${yStr}&endDate=${yStr}`;
     } else if (type === "this_month") {
-      const startOfMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+      const startOfMonth = `${ty}-${String(tm).padStart(2, "0")}-01`;
       window.location.href = `/accounting?tab=daybook&startDate=${startOfMonth}&endDate=${todayStr}`;
     } else if (type === "all_time") {
       window.location.href = `/accounting?tab=daybook`;
@@ -183,6 +195,7 @@ export default function DaybookClient({
     const headers = [
       "Voucher No",
       "Transaction Date",
+      "Recorded Time (IST)",
       "Source Module",
       "Transaction Type",
       "Reference",
@@ -199,6 +212,7 @@ export default function DaybookClient({
         rows.push([
           `"${v.entryNumber}"`,
           `"${v.businessDate}"`,
+          `"${formatRecordedTime(v.createdAt)}"`,
           `"${v.sourceModule}"`,
           `"${v.sourceType}"`,
           `"${v.reference.replace(/"/g, '""')}"`,
@@ -214,6 +228,7 @@ export default function DaybookClient({
     rows.push([]);
     rows.push([
       `"Total Vouchers: ${data.totals.totalVouchers}"`,
+      `""`,
       `""`,
       `""`,
       `""`,
@@ -252,7 +267,7 @@ export default function DaybookClient({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* 1. Filter Toolbar */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-3">
         <form method="GET" action="/accounting" className="space-y-3">
@@ -452,58 +467,7 @@ export default function DaybookClient({
         </form>
       </div>
 
-      {/* 2. Overall Summary Banner */}
-      <div className="bg-slate-900 text-white rounded-lg p-4 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <BookOpen className="h-5 w-5 text-blue-400" />
-            <h2 className="text-base font-bold tracking-tight">
-              Daybook – Daily Transaction Register
-            </h2>
-          </div>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Complete double-entry accounting register across loans, collections, deposits, expenses, and journals
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-4 text-xs font-mono">
-          <div className="px-3 py-1.5 bg-slate-800 rounded border border-slate-700">
-            <span className="text-slate-400 block text-[10px] uppercase font-sans">Active Dates</span>
-            <span className="text-sm font-bold text-white">{data.dateGroups.length} days</span>
-          </div>
-          <div className="px-3 py-1.5 bg-slate-800 rounded border border-slate-700">
-            <span className="text-slate-400 block text-[10px] uppercase font-sans">Total Vouchers</span>
-            <span className="text-sm font-bold text-white">{data.totals.totalVouchers}</span>
-          </div>
-          <div className="px-3 py-1.5 bg-slate-800 rounded border border-slate-700">
-            <span className="text-slate-400 block text-[10px] uppercase font-sans">Total Debit (Dr)</span>
-            <span className="text-sm font-bold text-emerald-400">
-              {formatCurrency(data.totals.totalDebit)}
-            </span>
-          </div>
-          <div className="px-3 py-1.5 bg-slate-800 rounded border border-slate-700">
-            <span className="text-slate-400 block text-[10px] uppercase font-sans">Total Credit (Cr)</span>
-            <span className="text-sm font-bold text-rose-400">
-              {formatCurrency(data.totals.totalCredit)}
-            </span>
-          </div>
-          <div className="px-3 py-1.5 bg-slate-800 rounded border border-slate-700 flex items-center gap-1.5">
-            {data.totals.isReconciled ? (
-              <span className="flex items-center gap-1 text-emerald-400 font-sans text-xs font-semibold">
-                <CheckCircle2 className="h-4 w-4" />
-                Balanced & Reconciled
-              </span>
-            ) : (
-              <span className="flex items-center gap-1 text-rose-400 font-sans text-xs font-semibold">
-                <AlertTriangle className="h-4 w-4" />
-                Unbalanced Entry
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Date-Wise Organisation (No empty dates; grouped per day) */}
+      {/* 2. Date-Wise Transaction List */}
       {data.dateGroups.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-lg p-12 text-center shadow-sm">
           <FileText className="h-10 w-10 text-slate-300 mx-auto mb-3" />
@@ -580,16 +544,13 @@ export default function DaybookClient({
                   <table className="w-full border-collapse text-xs text-left">
                     <thead>
                       <tr className="bg-slate-100/70 border-b border-slate-200 text-slate-700 text-[11px]">
-                        <th className="px-3 py-2 font-semibold min-w-[120px]">Voucher No.</th>
-                        <th className="px-3 py-2 font-semibold min-w-[90px]">Txn Date</th>
-                        <th className="px-3 py-2 font-semibold min-w-[95px]">Source Module</th>
-                        <th className="px-3 py-2 font-semibold min-w-[120px]">Txn Type</th>
-                        <th className="px-3 py-2 font-semibold min-w-[110px]">Reference</th>
-                        <th className="px-3 py-2 font-semibold min-w-[200px]">Description</th>
-                        <th className="px-3 py-2 text-right font-semibold min-w-[100px]">Debit (₹)</th>
-                        <th className="px-3 py-2 text-right font-semibold min-w-[100px]">Credit (₹)</th>
+                        <th className="px-3 py-2 font-semibold whitespace-nowrap min-w-[105px]">Recorded Time</th>
+                        <th className="px-3 py-2 font-semibold whitespace-nowrap min-w-[115px]">Voucher No.</th>
+                        <th className="px-3 py-2 font-semibold min-w-[140px]">Type / Module</th>
+                        <th className="px-3 py-2 font-semibold min-w-[240px]">Description / Reference</th>
+                        <th className="px-3 py-2 text-right font-semibold whitespace-nowrap min-w-[115px]">Amount (₹)</th>
                         <th className="px-3 py-2 text-center font-semibold min-w-[80px]">Status</th>
-                        <th className="px-3 py-2 text-center font-semibold min-w-[110px]">Action</th>
+                        <th className="px-3 py-2 text-center font-semibold min-w-[100px]">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -609,8 +570,16 @@ export default function DaybookClient({
                                   : ""
                               }`}
                             >
-                              {/* 1. Voucher No */}
-                              <td className="px-3 py-2.5 font-mono font-semibold">
+                              {/* 1. Recorded Timestamp */}
+                              <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="h-3 w-3 text-slate-400" />
+                                  {formatRecordedTime(v.createdAt)}
+                                </span>
+                              </td>
+
+                              {/* 2. Voucher No */}
+                              <td className="px-3 py-2.5 font-mono font-semibold whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => setSelectedVoucher(v)}
@@ -620,33 +589,31 @@ export default function DaybookClient({
                                 </button>
                               </td>
 
-                              {/* 2. Transaction Date */}
-                              <td className="px-3 py-2.5 font-mono text-slate-600 whitespace-nowrap">
-                                {v.businessDate}
-                              </td>
-
-                              {/* 3. Source Module */}
+                              {/* 3. Type / Module */}
                               <td className="px-3 py-2.5 whitespace-nowrap">
-                                <Badge variant={getSourceBadgeVariant(v.sourceModule)} className="text-[10px]">
-                                  {v.sourceModule}
-                                </Badge>
+                                <div className="flex flex-col items-start gap-0.5">
+                                  <Badge variant={getSourceBadgeVariant(v.sourceModule)} className="text-[10px]">
+                                    {v.sourceModule}
+                                  </Badge>
+                                  <span className="font-mono text-[10px] text-slate-500">{v.sourceType}</span>
+                                </div>
                               </td>
 
-                              {/* 4. Transaction Type */}
-                              <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-slate-700">
-                                {v.sourceType}
-                              </td>
-
-                              {/* 5. Reference */}
-                              <td className="px-3 py-2.5 font-mono text-slate-600 truncate max-w-[120px]" title={v.reference}>
-                                {v.reference}
-                              </td>
-
-                              {/* 6. Description */}
-                              <td className="px-3 py-2.5 text-slate-800 max-w-[280px]">
-                                <div className="truncate" title={v.description}>
+                              {/* 4. Description / Reference */}
+                              <td className="px-3 py-2.5 text-slate-800 max-w-[340px]">
+                                <div className="truncate font-medium" title={v.description}>
                                   {v.description}
                                 </div>
+                                {v.reference && (
+                                  <div className="text-[10px] font-mono text-slate-400 truncate" title={v.reference}>
+                                    Ref: {v.reference}
+                                  </div>
+                                )}
+                                {v.recordedDate && v.businessDate !== v.recordedDate && (
+                                  <div className="text-[10px] font-mono text-amber-700 mt-0.5">
+                                    Value Date: {v.businessDate}
+                                  </div>
+                                )}
                                 {isReversed && v.reversalReason && (
                                   <div className="text-[10px] text-rose-600 font-medium truncate mt-0.5">
                                     Reversed: {v.reversalReason}
@@ -654,17 +621,12 @@ export default function DaybookClient({
                                 )}
                               </td>
 
-                              {/* 7. Debit */}
-                              <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {/* 5. Amount */}
+                              <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
                                 {formatCurrency(v.totalDebit)}
                               </td>
 
-                              {/* 8. Credit */}
-                              <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
-                                {formatCurrency(v.totalCredit)}
-                              </td>
-
-                              {/* 9. Status */}
+                              {/* 6. Status */}
                               <td className="px-3 py-2.5 text-center whitespace-nowrap">
                                 <Badge
                                   variant={v.status === "POSTED" ? "success" : "danger"}
@@ -674,7 +636,7 @@ export default function DaybookClient({
                                 </Badge>
                               </td>
 
-                              {/* 10. Action */}
+                              {/* 7. Action */}
                               <td className="px-3 py-2.5 text-center whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
@@ -704,10 +666,10 @@ export default function DaybookClient({
                               </td>
                             </tr>
 
-                            {/* Section 4: Complete Accounting Entries Inline Breakdown */}
+                            {/* Complete Accounting Entries Inline Breakdown */}
                             {isExpanded && (
                               <tr className="bg-slate-50/90 border-b border-slate-200">
-                                <td colSpan={10} className="px-6 py-3">
+                                <td colSpan={7} className="px-6 py-3">
                                   <div className="bg-white border border-slate-200 rounded-md p-3 shadow-inner space-y-2">
                                     <div className="flex items-center justify-between text-xs border-b border-slate-100 pb-1.5">
                                       <div className="flex items-center gap-2 font-semibold text-slate-800">
@@ -777,18 +739,15 @@ export default function DaybookClient({
                       })}
                     </tbody>
 
-                    {/* Section 5: Daily Totals and Reconciliation Footer */}
+                    {/* Daily Totals and Reconciliation Footer */}
                     <tfoot>
                       <tr className="bg-slate-100 font-bold border-t-2 border-slate-300 text-slate-900 text-xs">
-                        <td colSpan={6} className="px-3 py-2.5 text-left font-sans">
+                        <td colSpan={4} className="px-3 py-2.5 text-left font-sans">
                           Daily Total for {formatDisplayDate(group.date)} ({group.voucherCount}{" "}
-                          {group.voucherCount === 1 ? "voucher" : "vouchers"}):
+                          {group.voucherCount === 1 ? "transaction" : "transactions"}):
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-emerald-800">
+                        <td className="px-3 py-2.5 text-right font-mono text-slate-900 whitespace-nowrap">
                           {formatCurrency(group.totalDebit)}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-rose-800">
-                          {formatCurrency(group.totalCredit)}
                         </td>
                         <td colSpan={2} className="px-3 py-2.5 text-center font-sans">
                           {group.isReconciled ? (

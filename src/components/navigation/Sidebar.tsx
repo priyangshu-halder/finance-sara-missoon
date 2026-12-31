@@ -197,7 +197,7 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
   };
 
   return (
-    <aside className="w-64 border-r border-slate-200 bg-white flex flex-col h-screen shrink-0">
+    <aside className="w-64 border-r border-slate-200 bg-white flex flex-col h-screen shrink-0 print:hidden">
       <div className="h-16 flex items-center px-6 border-b border-slate-200">
         <Link href="/dashboard" className="flex items-center gap-2.5 font-bold text-slate-900 tracking-tight min-w-0">
           {dynamicBranding.companyLogo && !logoLoadError ? (

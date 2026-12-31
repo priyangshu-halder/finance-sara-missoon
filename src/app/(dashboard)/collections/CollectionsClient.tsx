@@ -2,6 +2,8 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
+import { getTodayBusinessDate } from "@/lib/dates/dates";
+import { printElementById } from "@/lib/print/print-element";
 import {
   Receipt,
   CheckCircle2,
@@ -433,7 +435,7 @@ export function CollectionsClient({
           loanAccountId: item.id,
           cashAccountId: defaultCashAccountId,
           receiptNumber: receiptNum,
-          businessDate: selectedDate,
+          businessDate: getTodayBusinessDate(),
           amount: amountNum.toFixed(4),
           paymentMethod: apiPaymentMethod,
           reference: `DAILY-${selectedDate}-${item.customer.customerCode}`,
@@ -535,7 +537,7 @@ export function CollectionsClient({
             loanAccountId: item.id,
             cashAccountId: defaultCashAccountId,
             receiptNumber: receiptNum,
-            businessDate: selectedDate,
+            businessDate: getTodayBusinessDate(),
             amount: amountNum.toFixed(4),
             paymentMethod: apiPaymentMethod,
             reference: `BULK-${selectedDate}-${item.customer.customerCode}`,
@@ -1398,8 +1400,8 @@ export function CollectionsClient({
       {/* 3. MODAL: PRINTABLE RECEIPT (EXACT MATCH TO USER SCREENSHOT)              */}
       {/* ========================================================================= */}
       {activeReceipt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-200 space-y-4 p-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in duration-150 print:static print:inset-auto print:bg-white print:p-0 print:backdrop-blur-none print:animate-none">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-200 space-y-4 p-6 print:shadow-none print:border-none print:rounded-none print:p-0 print:max-w-none print:overflow-visible">
             {/* Modal Title & Close Button */}
             <div className="flex items-center justify-between border-b pb-3 print:hidden">
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
@@ -1522,7 +1524,12 @@ export function CollectionsClient({
               </Button>
               <Button
                 size="sm"
-                onClick={() => window.print()}
+                onClick={() =>
+                  void printElementById(
+                    "printable-thermal-receipt",
+                    `Collection-Receipt-${activeReceipt.receiptNumber}`
+                  )
+                }
                 className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5"
               >
                 <Printer className="h-4 w-4" />

@@ -36,7 +36,7 @@ export function Navbar({ user, branding }: NavbarProps) {
   const primaryRole = user.roles[0] || "STAFF";
 
   return (
-    <header className="h-16 border-b border-slate-200 bg-white flex items-center justify-between px-6 shrink-0">
+    <header className="h-16 border-b border-slate-200 bg-white flex items-center justify-between px-6 shrink-0 print:hidden">
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2 text-xs font-medium text-slate-600 bg-slate-100 py-1 px-2.5 rounded-md">
           <Building className="h-3.5 w-3.5 text-slate-500" />

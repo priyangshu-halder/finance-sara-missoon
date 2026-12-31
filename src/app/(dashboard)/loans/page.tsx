@@ -31,6 +31,7 @@ export default async function LoansPage() {
       getLoanSchemes(user),
       prisma.cashAccount.findMany({
         where: { organizationId: user.organizationId, isActive: true },
+        orderBy: [{ accountType: "desc" }, { code: "asc" }],
         select: {
           id: true,
           code: true,

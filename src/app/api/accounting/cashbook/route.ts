@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/permissions/auth-guard";
 import { getCashbook, getEarliestCashbookDate } from "@/modules/accounting/ledger-service";
 import { getTodayBusinessDate } from "@/lib/dates/dates";
-import { prisma } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors/app-error";
 
 export async function GET(req: NextRequest) {
@@ -13,23 +12,9 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    let cashAccountId = searchParams.get("cashAccountId");
+    const cashAccountId = searchParams.get("cashAccountId") || "ALL";
     let startDate = searchParams.get("startDate");
     let endDate = searchParams.get("endDate");
-
-    if (!cashAccountId) {
-      const defaultAcc = await prisma.cashAccount.findFirst({
-        where: { organizationId: user.organizationId, isActive: true },
-        orderBy: [{ accountType: "asc" }, { code: "asc" }],
-      });
-      if (!defaultAcc) {
-        return NextResponse.json(
-          { error: { code: "NOT_FOUND", message: "No active cash or bank accounts found." } },
-          { status: 404 }
-        );
-      }
-      cashAccountId = defaultAcc.id;
-    }
 
     if (!startDate) {
       startDate = await getEarliestCashbookDate(user, user.organizationId, cashAccountId);

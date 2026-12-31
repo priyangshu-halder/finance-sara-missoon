@@ -1,5 +1,5 @@
 import React from "react";
-import { BookOpen, Receipt, Wallet, CheckCircle2, Landmark } from "lucide-react";
+import { BookOpen, Receipt, Wallet, Landmark } from "lucide-react";
 import { getCurrentUser, requirePermission } from "@/lib/permissions/auth-guard";
 import {
   getDaybook,
@@ -67,7 +67,8 @@ export default async function AccountingPage({
       customerOrMember: searchParams?.customerOrMember,
       accountId: searchParams?.accountId,
       status: searchParams?.status,
-      sortOrder: searchParams?.sortOrder,
+      sortOrder: searchParams?.sortOrder || "desc",
+      groupBy: "recordedDate",
       page: 1,
       pageSize: 500,
     }),
@@ -104,37 +105,19 @@ export default async function AccountingPage({
       : null;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Accounting & General Ledger
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Double-entry financial source of truth, cashbook, daybook, and daily sheets
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge variant="success" className="px-3 py-1">
-            <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-            Double-Entry Verified
-          </Badge>
-        </div>
-      </div>
-
+    <div className="space-y-4 max-w-7xl mx-auto">
       {/* Tabs */}
       <div className="flex border-b border-slate-200 gap-2">
         <a
-          href="/accounting?tab=daybook"
+          href="/accounting?tab=daily-sheet"
           className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-            activeTab === "daybook"
+            activeTab === "dailysheet"
               ? "border-blue-600 text-blue-600"
               : "border-transparent text-slate-600 hover:text-slate-900"
           }`}
         >
-          <BookOpen className="h-4 w-4" />
-          Daybook
+          <Receipt className="h-4 w-4" />
+          Daily Sheet
         </a>
         <a
           href="/accounting?tab=cashbook"
@@ -148,15 +131,15 @@ export default async function AccountingPage({
           Cashbook
         </a>
         <a
-          href="/accounting?tab=daily-sheet"
+          href="/accounting?tab=daybook"
           className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-            activeTab === "dailysheet"
+            activeTab === "daybook"
               ? "border-blue-600 text-blue-600"
               : "border-transparent text-slate-600 hover:text-slate-900"
           }`}
         >
-          <Receipt className="h-4 w-4" />
-          Daily Sheet
+          <BookOpen className="h-4 w-4" />
+          Daybook
         </a>
         <a
           href="/accounting?tab=chartofaccounts"

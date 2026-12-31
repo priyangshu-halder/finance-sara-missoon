@@ -43,6 +43,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { DocumentUploader } from "@/components/ui/DocumentUploader";
+import { printElementById } from "@/lib/print/print-element";
 import {
   Table,
   TableHeader,
@@ -3138,12 +3139,22 @@ export function LoansClient({
 
       {/* --- MODAL: Formal Loan Closure Certificate --- */}
       {isCertModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 print:p-0">
-          <div className="bg-white rounded-xl max-w-2xl w-full p-8 shadow-2xl space-y-6 max-h-[95vh] overflow-y-auto print:shadow-none print:max-w-full">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 print:static print:inset-auto print:bg-white print:backdrop-blur-none print:p-0 print:overflow-visible">
+          <div className="bg-white rounded-xl max-w-2xl w-full p-8 shadow-2xl space-y-6 max-h-[95vh] overflow-y-auto print:shadow-none print:max-w-full print:max-h-none print:overflow-visible print:p-0 print:rounded-none">
             <div className="flex items-center justify-between border-b pb-3 print:hidden">
               <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Formal Closure Certificate</span>
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="outline" onClick={() => window.print()} className="text-xs">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void printElementById(
+                      "printable-loan-closure-certificate",
+                      `Loan-Closure-Certificate-${certData?.certificateNumber || "NOC"}`
+                    )
+                  }
+                  className="text-xs"
+                >
                   <Printer className="h-3.5 w-3.5 mr-1" />
                   Print
                 </Button>
@@ -3156,7 +3167,10 @@ export function LoansClient({
             {loadingCert ? (
               <div className="py-12 text-center text-sm text-slate-500">Loading certificate details...</div>
             ) : certData ? (
-              <div className="border-4 border-double border-slate-700 p-6 rounded-lg space-y-6 bg-amber-50/20">
+              <div
+                id="printable-loan-closure-certificate"
+                className="border-4 border-double border-slate-700 p-6 rounded-lg space-y-6 bg-amber-50/20"
+              >
                 {/* Header */}
                 <div className="text-center space-y-1">
                   <div className="text-xs font-bold uppercase tracking-widest text-slate-500">Rayhan Microfinance Operations</div>

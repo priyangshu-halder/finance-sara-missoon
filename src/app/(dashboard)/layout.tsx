@@ -20,9 +20,9 @@ export default async function DashboardLayout({
   const isSuperAdmin = user.isSuperAdmin || user.roles.includes("SUPER_ADMIN") || user.roles.includes("ORG_ADMIN");
 
   return (
-    <div className="flex h-screen w-full bg-slate-50 overflow-hidden">
+    <div className="flex h-screen w-full bg-slate-50 overflow-hidden print:block print:h-auto print:overflow-visible print:bg-white">
       <Sidebar isSuperAdmin={isSuperAdmin} branding={branding} />
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden print:block print:h-auto print:overflow-visible">
         <Navbar
           user={{
             username: user.username,
@@ -33,7 +33,7 @@ export default async function DashboardLayout({
           }}
           branding={branding}
         />
-        <main className="flex-1 overflow-y-auto p-8">{children}</main>
+        <main className="flex-1 overflow-y-auto p-8 print:block print:h-auto print:overflow-visible print:p-0">{children}</main>
       </div>
     </div>
   );

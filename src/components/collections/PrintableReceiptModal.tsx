@@ -3,6 +3,7 @@
 import React from "react";
 import { Printer, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { printElementById } from "@/lib/print/print-element";
 
 export interface PrintableReceiptData {
   receiptNo: string;
@@ -30,8 +31,8 @@ export function PrintableReceiptModal({ receipt, onClose }: PrintableReceiptModa
   if (!receipt) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in-50 duration-200">
-      <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 text-slate-900 border border-slate-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in-50 duration-200 print:static print:inset-auto print:bg-white print:p-0 print:backdrop-blur-none print:animate-none">
+      <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 text-slate-900 border border-slate-200 print:shadow-none print:border-none print:rounded-none print:p-0 print:max-w-none">
         {/* Printable Thermal Receipt Box */}
         <div
           id="printable-receipt"
@@ -129,7 +130,7 @@ export function PrintableReceiptModal({ receipt, onClose }: PrintableReceiptModa
           </Button>
           <Button
             size="sm"
-            onClick={() => window.print()}
+            onClick={() => void printElementById("printable-receipt", `Collection-Receipt-${receipt.receiptNo}`)}
             className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5"
           >
             <Printer className="h-4 w-4" />

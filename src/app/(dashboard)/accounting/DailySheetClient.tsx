@@ -107,6 +107,10 @@ interface DailySheetData {
   transactions: TransactionItem[];
 }
 
+// Feature flag: keep finalization & initial opening balance UI disabled for now
+// while retaining handlers, API routes, and DB support for future re-enabling.
+const SHOW_FINALIZATION_CONTROLS = false;
+
 export function DailySheetClient({
   data,
   currentUserId,
@@ -175,6 +179,7 @@ export function DailySheetClient({
           cashAccountId: selectedAccountId,
           businessDate: selectedDate,
           notes: `Finalized by ${currentUserName || "authorized user"}`,
+          useUnifiedTotals: true,
         }),
       });
       if (!res.ok) {
@@ -212,6 +217,7 @@ export function DailySheetClient({
           businessDate: selectedDate,
           openingBalance: amountNum.toFixed(4),
           notes: initialNotesInput || "Initial operating opening balance established by maker",
+          useUnifiedTotals: true,
         }),
       });
       if (!res.ok) {
@@ -278,56 +284,58 @@ export function DailySheetClient({
           </div>
 
           {/* Action / Finalization Controls */}
-          <div className="flex items-center gap-2.5">
-            {status.isFinalized ? (
-              <Badge variant="success" className="px-3 py-1.5 text-xs font-medium flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5" />
-                Finalized {status.finalizedBy ? `by ${status.finalizedBy}` : ""}
-              </Badge>
-            ) : (
-              <Badge variant="neutral" className="px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 bg-slate-100 text-slate-700">
-                <RefreshCw className={`h-3 w-3 ${isPending ? "animate-spin" : ""}`} />
-                Unfinalized (Draft Live Statement)
-              </Badge>
-            )}
+          {SHOW_FINALIZATION_CONTROLS && (
+            <div className="flex items-center gap-2.5">
+              {status.isFinalized ? (
+                <Badge variant="success" className="px-3 py-1.5 text-xs font-medium flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5" />
+                  Finalized {status.finalizedBy ? `by ${status.finalizedBy}` : ""}
+                </Badge>
+              ) : (
+                <Badge variant="neutral" className="px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 bg-slate-100 text-slate-700">
+                  <RefreshCw className={`h-3 w-3 ${isPending ? "animate-spin" : ""}`} />
+                  Unfinalized (Draft Live Statement)
+                </Badge>
+              )}
 
-            {!status.isFinalized && (
+              {!status.isFinalized && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={handleFinalize}
+                  disabled={isFinalizing || isPending}
+                  className="text-xs flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {isFinalizing ? "Finalizing..." : "Finalize Daily Sheet"}
+                </Button>
+              )}
+
               <Button
                 type="button"
-                variant="primary"
+                variant="secondary"
                 size="sm"
-                onClick={handleFinalize}
-                disabled={isFinalizing || isPending}
-                className="text-xs flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                onClick={() => setShowInitialModal(true)}
+                className="text-xs text-slate-700 border-slate-300 hover:bg-slate-50"
+                title="Establish initial opening cash baseline for first day of operation"
               >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {isFinalizing ? "Finalizing..." : "Finalize Daily Sheet"}
+                Set Initial Opening
               </Button>
-            )}
-
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => setShowInitialModal(true)}
-              className="text-xs text-slate-700 border-slate-300 hover:bg-slate-50"
-              title="Establish initial opening cash baseline for first day of operation"
-            >
-              Set Initial Opening
-            </Button>
-          </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
       {/* Discrepancy & Status Banners */}
-      {finalizeError && (
+      {SHOW_FINALIZATION_CONTROLS && finalizeError && (
         <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center gap-2">
           <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
           <span>{finalizeError}</span>
         </div>
       )}
 
-      {status.hasBackdatedDiscrepancy && (
+      {SHOW_FINALIZATION_CONTROLS && status.hasBackdatedDiscrepancy && (
         <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex items-start gap-2.5 shadow-sm">
           <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
           <div className="flex-1">
@@ -350,7 +358,7 @@ export function DailySheetClient({
         </div>
       )}
 
-      {status.previousDayStatus === "UNFINALIZED" && (
+      {SHOW_FINALIZATION_CONTROLS && status.previousDayStatus === "UNFINALIZED" && (
         <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-800 flex items-center gap-2">
           <Info className="h-4 w-4 text-blue-600 shrink-0" />
           <span>
@@ -822,7 +830,7 @@ export function DailySheetClient({
       </Card>
 
       {/* Modal: Set Initial Opening Balance */}
-      {showInitialModal && (
+      {SHOW_FINALIZATION_CONTROLS && showInitialModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">

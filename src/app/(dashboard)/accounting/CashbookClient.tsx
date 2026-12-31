@@ -91,6 +91,7 @@ export default function CashbookClient({
 }: CashbookClientProps) {
   const [filterStartDate, setFilterStartDate] = useState(startDate);
   const [filterEndDate, setFilterEndDate] = useState(endDate);
+  const displayRecords = [...data.dailyRecords].reverse();
 
   const formatCurrency = (val: string | number, isBalance = false): string => {
     const num = typeof val === "string" ? parseFloat(val) : val;
@@ -124,7 +125,7 @@ export default function CashbookClient({
       "Cash in Hand",
     ];
 
-    const rows = data.dailyRecords.map((r) => [
+    const rows = displayRecords.map((r) => [
       r.date,
       r.opening,
       r.advance,
@@ -354,14 +355,14 @@ export default function CashbookClient({
 
           {/* Table Body */}
           <tbody className="divide-y divide-slate-200">
-            {data.dailyRecords.length === 0 ? (
+            {displayRecords.length === 0 ? (
               <tr>
                 <td colSpan={16} className="px-4 py-8 text-center text-slate-500">
                   No records found for the selected date range.
                 </td>
               </tr>
             ) : (
-              data.dailyRecords.map((r) => {
+              displayRecords.map((r) => {
                 const rowNegative = r.isNegative;
                 return (
                   <tr
