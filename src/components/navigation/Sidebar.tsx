@@ -32,6 +32,7 @@ import type { PublicSettings } from "@/modules/settings/settings-service";
 
 interface SidebarProps {
   isSuperAdmin?: boolean;
+  showReports?: boolean;
   branding?: PublicSettings;
 }
 
@@ -67,7 +68,7 @@ function isHrefActive(pathname: string, href: string): boolean {
   );
 }
 
-export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
+export function Sidebar({ isSuperAdmin = false, showReports = true, branding }: SidebarProps) {
   const pathname = usePathname();
   const [dynamicBranding, setDynamicBranding] = useState<PublicSettings>(
     branding || {
@@ -143,7 +144,9 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
           { href: "/accounting", label: "Accounting & Ledger", icon: BookOpen },
         ],
       },
-      { type: "link", href: "/reports", label: "Reports & KPIs", icon: BarChart3 },
+      ...(showReports
+        ? [{ type: "link" as const, href: "/reports", label: "Reports & KPIs", icon: BarChart3 }]
+        : []),
       ...(isSuperAdmin
         ? [
             {
@@ -161,7 +164,7 @@ export function Sidebar({ isSuperAdmin = false, branding }: SidebarProps) {
           ]
         : []),
     ],
-    [isSuperAdmin]
+    [isSuperAdmin, showReports]
   );
 
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {

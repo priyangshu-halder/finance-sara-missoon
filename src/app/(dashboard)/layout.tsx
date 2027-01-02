@@ -18,10 +18,12 @@ export default async function DashboardLayout({
 
   const branding = await getPublicSettings(user.organizationCode);
   const isSuperAdmin = user.isSuperAdmin || user.roles.includes("SUPER_ADMIN") || user.roles.includes("ORG_ADMIN");
+  const isMakerOnly =
+    !isSuperAdmin && user.roles.includes("MAKER") && user.roles.every((role) => role === "MAKER");
 
   return (
     <div className="flex h-screen w-full bg-slate-50 overflow-hidden print:block print:h-auto print:overflow-visible print:bg-white">
-      <Sidebar isSuperAdmin={isSuperAdmin} branding={branding} />
+      <Sidebar isSuperAdmin={isSuperAdmin} showReports={!isMakerOnly} branding={branding} />
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden print:block print:h-auto print:overflow-visible">
         <Navbar
           user={{
