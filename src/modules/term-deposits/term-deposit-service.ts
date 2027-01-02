@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import Decimal from "decimal.js";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
@@ -107,6 +108,64 @@ const maturityPayoutSchema = z.object({
   cashAccountId: z.string().uuid().optional(),
   savingsAccountId: z.string().uuid().optional(),
 });
+
+const requestMaturityPayoutSchema = z.object({
+  organizationId: z.string().uuid(),
+  accountId: z.string().uuid(),
+  payoutDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  payoutAmount: z.string().refine((v) => Number(v) > 0, "Payout amount must be greater than zero").optional(),
+  cashAccountId: z.string().uuid().optional(),
+  savingsAccountId: z.string().uuid().optional(),
+  note: z.string().max(300).optional(),
+});
+
+const reviewMaturityPayoutSchema = z.object({
+  organizationId: z.string().uuid(),
+  requestId: z.string().uuid(),
+  reason: z.string().max(300).optional(),
+});
+
+const rejectMaturityPayoutSchema = z.object({
+  organizationId: z.string().uuid(),
+  requestId: z.string().uuid(),
+  reason: z.string().trim().min(3, "Rejection reason must be at least 3 characters").max(300),
+});
+
+export type MaturityPayoutRequestStatus = "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
+
+export interface MaturityPayoutRequestItem {
+  id: string;
+  accountId: string;
+  accountNumber: string;
+  productType: string;
+  customerId: string;
+  customerName: string;
+  customerCode: string;
+  principal: string;
+  currentBalance: string;
+  maturityDate: string;
+  projectedMaturityValue: string;
+  payoutAmount: string;
+  payoutDate: string;
+  destination: "CASH" | "SAVINGS";
+  cashAccountId: string | null;
+  cashAccountLabel: string | null;
+  savingsAccountId: string | null;
+  savingsAccountNumber: string | null;
+  note: string | null;
+  status: MaturityPayoutRequestStatus;
+  makerId: string | null;
+  makerName: string;
+  requestedAt: string;
+  checkerId: string | null;
+  checkerName: string | null;
+  reviewedAt: string | null;
+  reviewComments: string | null;
+  closureJournalEntryId: string | null;
+}
+
+const MATURITY_PAYOUT_ENTITY_TYPE = "TERM_DEPOSIT_MATURITY_PAYOUT";
+const MATURITY_PAYOUT_CHECKER_PERMISSION = "savings.withdrawal.approve";
 
 const prematureCloseSchema = z.object({
   organizationId: z.string().uuid(),
@@ -875,8 +934,230 @@ export async function previewTermDepositMaturity(
   };
 }
 
+interface MaturityPayoutPayloadSnapshot {
+  kind: "MATURITY_PAYOUT_REQUEST";
+  accountId: string;
+  accountNumber: string;
+  productType: string;
+  customerId: string;
+  customerName: string;
+  customerCode: string;
+  principal: string;
+  currentBalance: string;
+  maturityDate: string;
+  projectedMaturityValue: string;
+  payoutAmount: string;
+  payoutDate: string;
+  destination: "CASH" | "SAVINGS";
+  cashAccountId: string | null;
+  cashAccountLabel: string | null;
+  savingsAccountId: string | null;
+  savingsAccountNumber: string | null;
+  note: string | null;
+}
+
+interface MaturityPayoutDecisionSnapshot {
+  kind: "MATURITY_PAYOUT_DECISION";
+  requestId: string;
+  decision: "APPROVED" | "REJECTED";
+  comments: string | null;
+  closureJournalEntryId: string | null;
+}
+
+function parseJsonObject<T>(raw: string | null): T | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Executes formal maturity payout of an FD or RD account.
+ * Executes a maturity payout inside an existing Prisma transaction.
+ * Debits deposit liability (2003 for FD, 2002 for RD), credits Cash/Bank or Savings (2001),
+ * marks the term deposit account MATURED, and records an audit event.
+ */
+async function executeMaturityPayoutTx(
+  tx: Prisma.TransactionClient,
+  caller: AuthenticatedUser,
+  account: {
+    id: string;
+    organizationId: string;
+    accountNumber: string;
+    projectedMaturityValue: string;
+    status: string;
+    product: { productType: string };
+    customer: { fullName: string };
+  },
+  options: {
+    organizationId: string;
+    payoutDate: string;
+    payoutAmount: Decimal;
+    cashAccountId?: string | null;
+    savingsAccountId?: string | null;
+  }
+) {
+  if (account.status !== "ACTIVE") {
+    throw new ValidationError("Only active term deposit accounts can be settled for maturity payout");
+  }
+
+  let closureJournalEntryId: string | null = null;
+  const liabilityCode = account.product.productType === "FD" ? "2003" : "2002";
+
+  const liabilityCoa = await tx.chartOfAccount.findUnique({
+    where: { organizationId_code: { organizationId: options.organizationId, code: liabilityCode } },
+  });
+
+  if (options.savingsAccountId) {
+    // Payout directly to customer savings account
+    const savingsAccount = await tx.savingsAccount.findUnique({
+      where: { id: options.savingsAccountId },
+    });
+    if (!savingsAccount || savingsAccount.organizationId !== options.organizationId) {
+      throw new NotFoundError("SavingsAccount", options.savingsAccountId);
+    }
+
+    const savingsLiabilityCoa = await tx.chartOfAccount.findUnique({
+      where: { organizationId_code: { organizationId: options.organizationId, code: "2001" } },
+    });
+
+    if (liabilityCoa && savingsLiabilityCoa) {
+      const journal = await postJournalEntry(
+        caller,
+        {
+          organizationId: options.organizationId,
+          businessDate: options.payoutDate,
+          sourceModule: "TERM_DEPOSITS",
+          sourceType: "MATURITY_PAYOUT",
+          sourceId: account.id,
+          description: `${account.product.productType} maturity payout transferred to savings (${account.accountNumber})`,
+          idempotencyKey: `TD-MAT-${account.id}`,
+          lines: [
+            {
+              accountId: liabilityCoa.id,
+              debit: options.payoutAmount,
+              credit: 0,
+              narration: `Clear ${account.product.productType} liability on maturity - ${account.accountNumber}`,
+            },
+            {
+              accountId: savingsLiabilityCoa.id,
+              debit: 0,
+              credit: options.payoutAmount,
+              narration: `Credit savings liability for ${account.customer.fullName} (${savingsAccount.accountNumber})`,
+            },
+          ],
+        },
+        tx
+      );
+      closureJournalEntryId = journal.id;
+    }
+
+    const newSavingsBalance = new Decimal(savingsAccount.balance).plus(options.payoutAmount);
+    await tx.savingsAccount.update({
+      where: { id: savingsAccount.id },
+      data: { balance: newSavingsBalance.toFixed(4) },
+    });
+
+    await tx.savingsTransaction.create({
+      data: {
+        organizationId: options.organizationId,
+        accountId: savingsAccount.id,
+        type: "DEPOSIT",
+        amount: options.payoutAmount.toFixed(4),
+        balanceAfter: newSavingsBalance.toFixed(4),
+        businessDate: options.payoutDate,
+        journalEntryId: closureJournalEntryId,
+        transactionRef: `MAT-${account.accountNumber}`,
+        note: `Maturity payout from ${account.product.productType} ${account.accountNumber}`,
+        status: "POSTED",
+      },
+    });
+  } else {
+    // Payout in Cash or Bank
+    let cashAccount = null;
+    if (options.cashAccountId) {
+      cashAccount = await tx.cashAccount.findUnique({ where: { id: options.cashAccountId } });
+      if (!cashAccount || cashAccount.organizationId !== options.organizationId) {
+        throw new NotFoundError("CashAccount", options.cashAccountId);
+      }
+    } else {
+      cashAccount =
+        (await tx.cashAccount.findFirst({
+          where: { organizationId: options.organizationId, isActive: true, accountType: "CASH" },
+          orderBy: { createdAt: "asc" },
+        })) ||
+        (await tx.cashAccount.findFirst({
+          where: { organizationId: options.organizationId, isActive: true },
+          orderBy: { createdAt: "asc" },
+        }));
+    }
+
+    if (cashAccount && liabilityCoa) {
+      const journal = await postJournalEntry(
+        caller,
+        {
+          organizationId: options.organizationId,
+          businessDate: options.payoutDate,
+          sourceModule: "TERM_DEPOSITS",
+          sourceType: "MATURITY_PAYOUT",
+          sourceId: account.id,
+          description: `${account.product.productType} maturity cash payout (${account.accountNumber})`,
+          idempotencyKey: `TD-MAT-${account.id}`,
+          lines: [
+            {
+              accountId: liabilityCoa.id,
+              debit: options.payoutAmount,
+              credit: 0,
+              narration: `Clear ${account.product.productType} liability on maturity - ${account.accountNumber}`,
+            },
+            {
+              accountId: cashAccount.chartOfAccountId,
+              debit: 0,
+              credit: options.payoutAmount,
+              narration: `Maturity payout disbursed to ${account.customer.fullName}`,
+            },
+          ],
+        },
+        tx
+      );
+      closureJournalEntryId = journal.id;
+    }
+  }
+
+  const updated = await tx.termDepositAccount.update({
+    where: { id: account.id },
+    data: {
+      status: "MATURED",
+      closureDate: options.payoutDate,
+      closureAmount: options.payoutAmount.toFixed(4),
+      closureJournalEntryId,
+      closureReason: "Maturity reached and settled in full",
+    },
+  });
+
+  await recordAuditEvent(
+    {
+      organizationId: options.organizationId,
+      actorId: caller.userId,
+      action: "term.deposit.matured",
+      entityType: "TermDepositAccount",
+      entityId: account.id,
+      metadata: {
+        accountNumber: account.accountNumber,
+        payoutAmount: options.payoutAmount.toFixed(4),
+        closureJournalEntryId,
+        payoutDate: options.payoutDate,
+      },
+    },
+    tx
+  );
+
+  return updated;
+}
+
+/**
  * Payout can be credited to customer's savings account or disbursed via Cash/Bank.
  * Debits deposit liability, credits Cash/Savings, and marks account MATURED.
  */
@@ -917,129 +1198,151 @@ export async function payoutTermDepositMaturity(
     ? new Decimal(payload.payoutAmount)
     : new Decimal(account.projectedMaturityValue);
 
-  return prisma.$transaction(async (tx) => {
-    let closureJournalEntryId: string | null = null;
-    const liabilityCode = account.product.productType === "FD" ? "2003" : "2002";
+  return prisma.$transaction(async (tx) =>
+    executeMaturityPayoutTx(tx, caller, account, {
+      organizationId: payload.organizationId,
+      payoutDate,
+      payoutAmount,
+      cashAccountId: payload.cashAccountId,
+      savingsAccountId: payload.savingsAccountId,
+    })
+  );
+}
 
-    const liabilityCoa = await tx.chartOfAccount.findUnique({
-      where: { organizationId_code: { organizationId: payload.organizationId, code: liabilityCode } },
+/**
+ * Submits a term deposit maturity payout request for checker approval.
+ * Does NOT disburse funds, post journal entries, or change account status.
+ */
+export async function requestTermDepositMaturityPayout(
+  caller: AuthenticatedUser,
+  input: z.input<typeof requestMaturityPayoutSchema>
+) {
+  requireOrganizationScope(caller, input.organizationId);
+  requirePermission(caller, "deposit.product.manage");
+
+  const parsed = requestMaturityPayoutSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid maturity payout request");
+  }
+
+  const payload = parsed.data;
+  const payoutDate = payload.payoutDate || getTodayBusinessDate();
+
+  return prisma.$transaction(async (tx) => {
+    const [lockedAccount] = await tx.$queryRaw<
+      Array<{ id: string; organizationId: string; status: string }>
+    >`SELECT id, organizationId, status FROM term_deposit_accounts WHERE id = ${payload.accountId} FOR UPDATE`;
+
+    if (!lockedAccount || lockedAccount.organizationId !== payload.organizationId) {
+      throw new NotFoundError("TermDepositAccount", payload.accountId);
+    }
+
+    if (lockedAccount.status !== "ACTIVE") {
+      throw new ValidationError("Only active term deposit accounts can be submitted for maturity payout");
+    }
+
+    const latestHistory = await tx.approvalHistory.findFirst({
+      where: {
+        organizationId: payload.organizationId,
+        entityType: MATURITY_PAYOUT_ENTITY_TYPE,
+        entityId: payload.accountId,
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
 
+    if (latestHistory && latestHistory.action === "SUBMIT") {
+      throw new ValidationError(
+        "A maturity payout request is already pending checker approval for this account"
+      );
+    }
+
+    const account = await tx.termDepositAccount.findUnique({
+      where: { id: payload.accountId },
+      include: { product: true, customer: true },
+    });
+
+    if (!account || account.organizationId !== payload.organizationId) {
+      throw new NotFoundError("TermDepositAccount", payload.accountId);
+    }
+
+    const payoutAmount = payload.payoutAmount
+      ? new Decimal(payload.payoutAmount)
+      : new Decimal(account.projectedMaturityValue);
+
+    if (payoutAmount.lte(0)) {
+      throw new ValidationError("Payout amount must be greater than zero");
+    }
+
+    let destination: "CASH" | "SAVINGS" = "CASH";
+    let cashAccountId: string | null = null;
+    let cashAccountLabel: string | null = null;
+    let savingsAccountId: string | null = null;
+    let savingsAccountNumber: string | null = null;
+
     if (payload.savingsAccountId) {
-      // Payout directly to customer savings account
       const savingsAccount = await tx.savingsAccount.findUnique({
         where: { id: payload.savingsAccountId },
       });
       if (!savingsAccount || savingsAccount.organizationId !== payload.organizationId) {
         throw new NotFoundError("SavingsAccount", payload.savingsAccountId);
       }
-
-      const savingsLiabilityCoa = await tx.chartOfAccount.findUnique({
-        where: { organizationId_code: { organizationId: payload.organizationId, code: "2001" } },
-      });
-
-      if (liabilityCoa && savingsLiabilityCoa) {
-        const journal = await postJournalEntry(
-          caller,
-          {
-            organizationId: payload.organizationId,
-            businessDate: payoutDate,
-            sourceModule: "TERM_DEPOSITS",
-            sourceType: "MATURITY_PAYOUT",
-            sourceId: account.id,
-            description: `${account.product.productType} maturity payout transferred to savings (${account.accountNumber})`,
-            idempotencyKey: `TD-MAT-${account.id}`,
-            lines: [
-              {
-                accountId: liabilityCoa.id,
-                debit: payoutAmount,
-                credit: 0,
-                narration: `Clear ${account.product.productType} liability on maturity - ${account.accountNumber}`,
-              },
-              {
-                accountId: savingsLiabilityCoa.id,
-                debit: 0,
-                credit: payoutAmount,
-                narration: `Credit savings liability for ${account.customer.fullName} (${savingsAccount.accountNumber})`,
-              },
-            ],
-          },
-          tx
-        );
-        closureJournalEntryId = journal.id;
-      }
-
-      const newSavingsBalance = new Decimal(savingsAccount.balance).plus(payoutAmount);
-      await tx.savingsAccount.update({
-        where: { id: savingsAccount.id },
-        data: { balance: newSavingsBalance.toFixed(4) },
-      });
-
-      await tx.savingsTransaction.create({
-        data: {
-          organizationId: payload.organizationId,
-          accountId: savingsAccount.id,
-          type: "DEPOSIT",
-          amount: payoutAmount.toFixed(4),
-          balanceAfter: newSavingsBalance.toFixed(4),
-          businessDate: payoutDate,
-          journalEntryId: closureJournalEntryId,
-          transactionRef: `MAT-${account.accountNumber}`,
-          note: `Maturity payout from ${account.product.productType} ${account.accountNumber}`,
-          status: "POSTED",
-        },
-      });
+      destination = "SAVINGS";
+      savingsAccountId = savingsAccount.id;
+      savingsAccountNumber = savingsAccount.accountNumber;
     } else {
-      // Payout in Cash or Bank
-      let cashAccount = null;
-      if (payload.cashAccountId) {
-        cashAccount = await tx.cashAccount.findUnique({ where: { id: payload.cashAccountId } });
-      } else {
-        cashAccount = await tx.cashAccount.findFirst({
-          where: { organizationId: payload.organizationId, isActive: true },
-        });
-      }
+      const cashAccount = payload.cashAccountId
+        ? await tx.cashAccount.findUnique({ where: { id: payload.cashAccountId } })
+        : await tx.cashAccount.findFirst({
+            where: { organizationId: payload.organizationId, isActive: true },
+            orderBy: [{ accountType: "desc" }, { code: "asc" }],
+          });
 
-      if (cashAccount && liabilityCoa) {
-        const journal = await postJournalEntry(
-          caller,
-          {
-            organizationId: payload.organizationId,
-            businessDate: payoutDate,
-            sourceModule: "TERM_DEPOSITS",
-            sourceType: "MATURITY_PAYOUT",
-            sourceId: account.id,
-            description: `${account.product.productType} maturity cash payout (${account.accountNumber})`,
-            idempotencyKey: `TD-MAT-${account.id}`,
-            lines: [
-              {
-                accountId: liabilityCoa.id,
-                debit: payoutAmount,
-                credit: 0,
-                narration: `Clear ${account.product.productType} liability on maturity - ${account.accountNumber}`,
-              },
-              {
-                accountId: cashAccount.chartOfAccountId,
-                debit: 0,
-                credit: payoutAmount,
-                narration: `Maturity payout disbursed to ${account.customer.fullName}`,
-              },
-            ],
-          },
-          tx
-        );
-        closureJournalEntryId = journal.id;
+      if (payload.cashAccountId && (!cashAccount || cashAccount.organizationId !== payload.organizationId)) {
+        throw new NotFoundError("CashAccount", payload.cashAccountId);
+      }
+      if (cashAccount) {
+        cashAccountId = cashAccount.id;
+        cashAccountLabel = `${cashAccount.name} (${cashAccount.code})`;
+      } else {
+        cashAccountLabel = "Cash Desk";
       }
     }
 
-    const updated = await tx.termDepositAccount.update({
-      where: { id: account.id },
+    const snapshot: MaturityPayoutPayloadSnapshot = {
+      kind: "MATURITY_PAYOUT_REQUEST",
+      accountId: account.id,
+      accountNumber: account.accountNumber,
+      productType: account.product.productType,
+      customerId: account.customer.id,
+      customerName: account.customer.fullName,
+      customerCode: account.customer.customerCode,
+      principal: account.principal,
+      currentBalance: account.currentBalance,
+      maturityDate: account.maturityDate,
+      projectedMaturityValue: account.projectedMaturityValue,
+      payoutAmount: payoutAmount.toFixed(4),
+      payoutDate,
+      destination,
+      cashAccountId,
+      cashAccountLabel,
+      savingsAccountId,
+      savingsAccountNumber,
+      note: payload.note?.trim() || null,
+    };
+
+    const historyRow = await tx.approvalHistory.create({
       data: {
-        status: "MATURED",
-        closureDate: payoutDate,
-        closureAmount: payoutAmount.toFixed(4),
-        closureJournalEntryId,
-        closureReason: "Maturity reached and settled in full",
+        organizationId: payload.organizationId,
+        entityType: MATURITY_PAYOUT_ENTITY_TYPE,
+        entityId: account.id,
+        action: "SUBMIT",
+        statusBefore: account.status,
+        statusAfter: "PENDING_APPROVAL",
+        makerId: caller.userId,
+        comments: JSON.stringify(snapshot),
+      },
+      include: {
+        maker: { select: { id: true, fullName: true, username: true } },
       },
     });
 
@@ -1047,20 +1350,389 @@ export async function payoutTermDepositMaturity(
       {
         organizationId: payload.organizationId,
         actorId: caller.userId,
-        action: "term.deposit.matured",
+        action: "term.deposit.maturity_payout.requested",
         entityType: "TermDepositAccount",
         entityId: account.id,
         metadata: {
+          requestId: historyRow.id,
           accountNumber: account.accountNumber,
-          payoutAmount: payoutAmount.toFixed(4),
-          closureJournalEntryId,
+          payoutAmount: snapshot.payoutAmount,
           payoutDate,
+          destination,
+          savingsAccountId,
+          cashAccountId,
         },
       },
       tx
     );
 
-    return updated;
+    return {
+      id: historyRow.id,
+      accountId: account.id,
+      accountNumber: account.accountNumber,
+      productType: snapshot.productType,
+      customerId: snapshot.customerId,
+      customerName: snapshot.customerName,
+      customerCode: snapshot.customerCode,
+      principal: snapshot.principal,
+      currentBalance: snapshot.currentBalance,
+      maturityDate: snapshot.maturityDate,
+      projectedMaturityValue: snapshot.projectedMaturityValue,
+      payoutAmount: snapshot.payoutAmount,
+      payoutDate: snapshot.payoutDate,
+      destination: snapshot.destination,
+      cashAccountId: snapshot.cashAccountId,
+      cashAccountLabel: snapshot.cashAccountLabel,
+      savingsAccountId: snapshot.savingsAccountId,
+      savingsAccountNumber: snapshot.savingsAccountNumber,
+      note: snapshot.note,
+      status: "PENDING_APPROVAL" as const,
+      makerId: historyRow.makerId,
+      makerName: historyRow.maker?.fullName || historyRow.maker?.username || caller.fullName,
+      requestedAt: historyRow.createdAt.toISOString(),
+      checkerId: null,
+      checkerName: null,
+      reviewedAt: null,
+      reviewComments: null,
+      closureJournalEntryId: null,
+    } satisfies MaturityPayoutRequestItem;
+  });
+}
+
+/**
+ * Lists term deposit maturity payout approval requests for the caller's organization.
+ * Pending requests are ordered first, followed by decided requests (newest first).
+ */
+export async function getMaturityPayoutRequests(
+  caller: AuthenticatedUser,
+  options: { status?: "ALL" | MaturityPayoutRequestStatus; limit?: number } = {}
+): Promise<MaturityPayoutRequestItem[]> {
+  requireAnyPermission(caller, ...DEPOSIT_READ_PERMISSIONS);
+
+  const historyRows = await prisma.approvalHistory.findMany({
+    where: {
+      organizationId: caller.organizationId,
+      entityType: MATURITY_PAYOUT_ENTITY_TYPE,
+    },
+    include: {
+      maker: { select: { id: true, fullName: true, username: true } },
+      checker: { select: { id: true, fullName: true, username: true } },
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: options.limit ?? 200,
+  });
+
+  const decisionByRequestId = new Map<
+    string,
+    { row: (typeof historyRows)[number]; decision: MaturityPayoutDecisionSnapshot }
+  >();
+
+  for (const row of historyRows) {
+    if (row.action !== "APPROVE" && row.action !== "REJECT") continue;
+    const parsed = parseJsonObject<MaturityPayoutDecisionSnapshot>(row.comments);
+    if (parsed?.kind === "MATURITY_PAYOUT_DECISION" && parsed.requestId) {
+      if (!decisionByRequestId.has(parsed.requestId)) {
+        decisionByRequestId.set(parsed.requestId, { row, decision: parsed });
+      }
+    }
+  }
+
+  const items: MaturityPayoutRequestItem[] = [];
+
+  for (const row of historyRows) {
+    if (row.action !== "SUBMIT") continue;
+    const snapshot = parseJsonObject<MaturityPayoutPayloadSnapshot>(row.comments);
+    if (!snapshot || snapshot.kind !== "MATURITY_PAYOUT_REQUEST") continue;
+
+    const matched = decisionByRequestId.get(row.id);
+    const status: MaturityPayoutRequestStatus = matched
+      ? matched.decision.decision === "APPROVED"
+        ? "APPROVED"
+        : "REJECTED"
+      : "PENDING_APPROVAL";
+
+    if (options.status && options.status !== "ALL" && status !== options.status) {
+      continue;
+    }
+
+    items.push({
+      id: row.id,
+      accountId: snapshot.accountId,
+      accountNumber: snapshot.accountNumber,
+      productType: snapshot.productType,
+      customerId: snapshot.customerId,
+      customerName: snapshot.customerName,
+      customerCode: snapshot.customerCode,
+      principal: snapshot.principal,
+      currentBalance: snapshot.currentBalance,
+      maturityDate: snapshot.maturityDate,
+      projectedMaturityValue: snapshot.projectedMaturityValue,
+      payoutAmount: snapshot.payoutAmount,
+      payoutDate: snapshot.payoutDate,
+      destination: snapshot.destination,
+      cashAccountId: snapshot.cashAccountId,
+      cashAccountLabel: snapshot.cashAccountLabel,
+      savingsAccountId: snapshot.savingsAccountId,
+      savingsAccountNumber: snapshot.savingsAccountNumber,
+      note: snapshot.note,
+      status,
+      makerId: row.makerId,
+      makerName: row.maker?.fullName || row.maker?.username || "Staff",
+      requestedAt: row.createdAt.toISOString(),
+      checkerId: matched?.row.checkerId ?? null,
+      checkerName: matched
+        ? matched.row.checker?.fullName || matched.row.checker?.username || "Checker"
+        : null,
+      reviewedAt: matched ? matched.row.createdAt.toISOString() : null,
+      reviewComments: matched?.decision.comments ?? null,
+      closureJournalEntryId: matched?.decision.closureJournalEntryId ?? null,
+    });
+  }
+
+  // Sort pending requests first, preserving newest-first within each group
+  items.sort((a, b) => {
+    const aPending = a.status === "PENDING_APPROVAL" ? 0 : 1;
+    const bPending = b.status === "PENDING_APPROVAL" ? 0 : 1;
+    if (aPending !== bPending) return aPending - bPending;
+    return b.requestedAt.localeCompare(a.requestedAt);
+  });
+
+  return items;
+}
+
+/**
+ * Checker approves a pending term deposit maturity payout request and executes
+ * the exact maturity payout disbursement atomically under row lock.
+ */
+export async function approveMaturityPayoutRequest(
+  caller: AuthenticatedUser,
+  input: z.input<typeof reviewMaturityPayoutSchema>
+) {
+  requireOrganizationScope(caller, input.organizationId);
+  requirePermission(caller, MATURITY_PAYOUT_CHECKER_PERMISSION);
+
+  const parsed = reviewMaturityPayoutSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid approval request");
+  }
+  const payload = parsed.data;
+
+  return prisma.$transaction(async (tx) => {
+    const submitRow = await tx.approvalHistory.findUnique({
+      where: { id: payload.requestId },
+    });
+
+    if (
+      !submitRow ||
+      submitRow.organizationId !== payload.organizationId ||
+      submitRow.entityType !== MATURITY_PAYOUT_ENTITY_TYPE ||
+      submitRow.action !== "SUBMIT"
+    ) {
+      throw new NotFoundError("MaturityPayoutRequest", payload.requestId);
+    }
+
+    const [lockedAccount] = await tx.$queryRaw<
+      Array<{ id: string; organizationId: string; status: string }>
+    >`SELECT id, organizationId, status FROM term_deposit_accounts WHERE id = ${submitRow.entityId} FOR UPDATE`;
+
+    if (!lockedAccount || lockedAccount.organizationId !== payload.organizationId) {
+      throw new NotFoundError("TermDepositAccount", submitRow.entityId);
+    }
+
+    const latestHistory = await tx.approvalHistory.findFirst({
+      where: {
+        organizationId: payload.organizationId,
+        entityType: MATURITY_PAYOUT_ENTITY_TYPE,
+        entityId: submitRow.entityId,
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+
+    if (!latestHistory || latestHistory.id !== submitRow.id || latestHistory.action !== "SUBMIT") {
+      throw new ValidationError("This maturity payout request is no longer pending approval");
+    }
+
+    if (
+      submitRow.makerId &&
+      submitRow.makerId === caller.userId &&
+      !caller.isOrgAdmin &&
+      !caller.isSuperAdmin
+    ) {
+      throw new ForbiddenError(
+        "Makers cannot approve maturity payout requests they submitted under separation-of-duties policy"
+      );
+    }
+
+    const snapshot = parseJsonObject<MaturityPayoutPayloadSnapshot>(submitRow.comments);
+    if (!snapshot || snapshot.kind !== "MATURITY_PAYOUT_REQUEST") {
+      throw new ValidationError("Stored maturity payout request payload is invalid");
+    }
+
+    const account = await tx.termDepositAccount.findUnique({
+      where: { id: submitRow.entityId },
+      include: { product: true, customer: true },
+    });
+
+    if (!account || account.organizationId !== payload.organizationId) {
+      throw new NotFoundError("TermDepositAccount", submitRow.entityId);
+    }
+
+    const settled = await executeMaturityPayoutTx(tx, caller, account, {
+      organizationId: payload.organizationId,
+      payoutDate: snapshot.payoutDate,
+      payoutAmount: new Decimal(snapshot.payoutAmount),
+      cashAccountId: snapshot.destination === "CASH" ? snapshot.cashAccountId : null,
+      savingsAccountId: snapshot.destination === "SAVINGS" ? snapshot.savingsAccountId : null,
+    });
+
+    const decision: MaturityPayoutDecisionSnapshot = {
+      kind: "MATURITY_PAYOUT_DECISION",
+      requestId: submitRow.id,
+      decision: "APPROVED",
+      comments: payload.reason?.trim() || null,
+      closureJournalEntryId: settled.closureJournalEntryId,
+    };
+
+    await tx.approvalHistory.create({
+      data: {
+        organizationId: payload.organizationId,
+        entityType: MATURITY_PAYOUT_ENTITY_TYPE,
+        entityId: account.id,
+        action: "APPROVE",
+        statusBefore: "PENDING_APPROVAL",
+        statusAfter: "APPROVED",
+        makerId: submitRow.makerId,
+        checkerId: caller.userId,
+        comments: JSON.stringify(decision),
+      },
+    });
+
+    await recordAuditEvent(
+      {
+        organizationId: payload.organizationId,
+        actorId: caller.userId,
+        action: "term.deposit.maturity_payout.approved",
+        entityType: "TermDepositAccount",
+        entityId: account.id,
+        metadata: {
+          requestId: submitRow.id,
+          makerId: submitRow.makerId,
+          accountNumber: account.accountNumber,
+          payoutAmount: snapshot.payoutAmount,
+          payoutDate: snapshot.payoutDate,
+          closureJournalEntryId: settled.closureJournalEntryId,
+          reason: payload.reason?.trim() || null,
+        },
+      },
+      tx
+    );
+
+    return settled;
+  });
+}
+
+/**
+ * Checker rejects a pending term deposit maturity payout request.
+ * Leaves the term deposit account ACTIVE and posts no ledger entries.
+ */
+export async function rejectMaturityPayoutRequest(
+  caller: AuthenticatedUser,
+  input: z.input<typeof rejectMaturityPayoutSchema>
+) {
+  requireOrganizationScope(caller, input.organizationId);
+  requirePermission(caller, MATURITY_PAYOUT_CHECKER_PERMISSION);
+
+  const parsed = rejectMaturityPayoutSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid rejection request");
+  }
+  const payload = parsed.data;
+
+  return prisma.$transaction(async (tx) => {
+    const submitRow = await tx.approvalHistory.findUnique({
+      where: { id: payload.requestId },
+    });
+
+    if (
+      !submitRow ||
+      submitRow.organizationId !== payload.organizationId ||
+      submitRow.entityType !== MATURITY_PAYOUT_ENTITY_TYPE ||
+      submitRow.action !== "SUBMIT"
+    ) {
+      throw new NotFoundError("MaturityPayoutRequest", payload.requestId);
+    }
+
+    const [lockedAccount] = await tx.$queryRaw<
+      Array<{ id: string; organizationId: string; status: string }>
+    >`SELECT id, organizationId, status FROM term_deposit_accounts WHERE id = ${submitRow.entityId} FOR UPDATE`;
+
+    if (!lockedAccount || lockedAccount.organizationId !== payload.organizationId) {
+      throw new NotFoundError("TermDepositAccount", submitRow.entityId);
+    }
+
+    const latestHistory = await tx.approvalHistory.findFirst({
+      where: {
+        organizationId: payload.organizationId,
+        entityType: MATURITY_PAYOUT_ENTITY_TYPE,
+        entityId: submitRow.entityId,
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+
+    if (!latestHistory || latestHistory.id !== submitRow.id || latestHistory.action !== "SUBMIT") {
+      throw new ValidationError("This maturity payout request is no longer pending approval");
+    }
+
+    if (
+      submitRow.makerId &&
+      submitRow.makerId === caller.userId &&
+      !caller.isOrgAdmin &&
+      !caller.isSuperAdmin
+    ) {
+      throw new ForbiddenError(
+        "Makers cannot reject maturity payout requests they submitted under separation-of-duties policy"
+      );
+    }
+
+    const decision: MaturityPayoutDecisionSnapshot = {
+      kind: "MATURITY_PAYOUT_DECISION",
+      requestId: submitRow.id,
+      decision: "REJECTED",
+      comments: payload.reason,
+      closureJournalEntryId: null,
+    };
+
+    const rejectionRow = await tx.approvalHistory.create({
+      data: {
+        organizationId: payload.organizationId,
+        entityType: MATURITY_PAYOUT_ENTITY_TYPE,
+        entityId: submitRow.entityId,
+        action: "REJECT",
+        statusBefore: "PENDING_APPROVAL",
+        statusAfter: "REJECTED",
+        makerId: submitRow.makerId,
+        checkerId: caller.userId,
+        comments: JSON.stringify(decision),
+      },
+    });
+
+    await recordAuditEvent(
+      {
+        organizationId: payload.organizationId,
+        actorId: caller.userId,
+        action: "term.deposit.maturity_payout.rejected",
+        entityType: "TermDepositAccount",
+        entityId: submitRow.entityId,
+        metadata: {
+          requestId: submitRow.id,
+          makerId: submitRow.makerId,
+          reason: payload.reason,
+        },
+      },
+      tx
+    );
+
+    return { id: submitRow.id, status: "REJECTED" as const, rejectionId: rejectionRow.id };
   });
 }
 

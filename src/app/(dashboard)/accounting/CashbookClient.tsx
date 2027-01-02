@@ -13,6 +13,7 @@ export interface CashbookDailyRecord {
   fd: string;
   bankTransferReceived: string;
   loanReceived: string;
+  otherIncomeReceived: string;
   miscellaneousReceived: string;
   totalReceived: string;
   savingsWithdrawal: string;
@@ -35,6 +36,7 @@ export interface CashbookSummaryRow {
   fd: string;
   bankTransferReceived: string;
   loanReceived: string;
+  otherIncomeReceived: string;
   miscellaneousReceived: string;
   totalReceived: string;
   savingsWithdrawal: string;
@@ -115,6 +117,7 @@ export default function CashbookClient({
       "RD",
       "FD",
       "Loan",
+      "Other Income",
       "Miscellaneous (Received)",
       "Total Received",
       "Savings Withdrawal",
@@ -134,6 +137,7 @@ export default function CashbookClient({
       r.rd,
       r.fd,
       r.loanReceived,
+      r.otherIncomeReceived,
       r.miscellaneousReceived,
       r.totalReceived,
       r.savingsWithdrawal,
@@ -155,6 +159,7 @@ export default function CashbookClient({
       s.rd,
       s.fd,
       s.loanReceived,
+      s.otherIncomeReceived,
       s.miscellaneousReceived,
       s.totalReceived,
       s.savingsWithdrawal,
@@ -287,7 +292,7 @@ export default function CashbookClient({
                 Opening (₹)
               </th>
               <th
-                colSpan={8}
+                colSpan={9}
                 className="bg-emerald-100/90 text-emerald-950 font-bold border-r border-b border-emerald-300 px-3 py-1.5 text-center uppercase tracking-wider text-[11px]"
               >
                 RECEIVED
@@ -327,6 +332,9 @@ export default function CashbookClient({
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[85px]">
                 Loan
               </th>
+              <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[105px]">
+                Other Income
+              </th>
               <th className="px-2.5 py-1.5 text-right font-semibold text-slate-700 border-r border-slate-200 min-w-[130px]">
                 Miscellaneous (Received)
               </th>
@@ -357,7 +365,7 @@ export default function CashbookClient({
           <tbody className="divide-y divide-slate-200">
             {displayRecords.length === 0 ? (
               <tr>
-                <td colSpan={16} className="px-4 py-8 text-center text-slate-500">
+                <td colSpan={17} className="px-4 py-8 text-center text-slate-500">
                   No records found for the selected date range.
                 </td>
               </tr>
@@ -407,6 +415,9 @@ export default function CashbookClient({
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
                       {formatCurrency(r.loanReceived)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
+                      {formatCurrency(r.otherIncomeReceived)}
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">
                       {formatCurrency(r.miscellaneousReceived)}
@@ -483,6 +494,9 @@ export default function CashbookClient({
               </td>
               <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
                 {formatCurrency(data.summaryRow.loanReceived)}
+              </td>
+              <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
+                {formatCurrency(data.summaryRow.otherIncomeReceived)}
               </td>
               <td className="px-2.5 py-2.5 text-right font-mono text-slate-300 border-r border-slate-800">
                 {formatCurrency(data.summaryRow.miscellaneousReceived)}

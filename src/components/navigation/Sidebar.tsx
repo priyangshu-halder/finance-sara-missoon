@@ -26,6 +26,7 @@ import {
   ChevronDown,
   Landmark,
   ShieldCheck,
+  TrendingUp,
   type LucideIcon,
 } from "lucide-react";
 import type { PublicSettings } from "@/modules/settings/settings-service";
@@ -140,6 +141,7 @@ export function Sidebar({ isSuperAdmin = false, showReports = true, branding }: 
         label: "Accounting",
         icon: BookOpen,
         children: [
+          { href: "/other-income", label: "Other Income", icon: TrendingUp },
           { href: "/expenses", label: "Expenses", icon: FileText },
           { href: "/accounting", label: "Accounting & Ledger", icon: BookOpen },
         ],

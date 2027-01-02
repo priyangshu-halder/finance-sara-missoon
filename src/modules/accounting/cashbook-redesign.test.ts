@@ -152,6 +152,7 @@ describe("Production Cashbook Redesign – Date-Wise Financial Table", () => {
       expect(r).toHaveProperty("fd");
       expect(r).toHaveProperty("bankTransferReceived");
       expect(r).toHaveProperty("loanReceived");
+      expect(r).toHaveProperty("otherIncomeReceived");
       expect(r).toHaveProperty("miscellaneousReceived");
       expect(r).toHaveProperty("totalReceived");
       expect(r).toHaveProperty("savingsWithdrawal");
@@ -200,6 +201,7 @@ describe("Production Cashbook Redesign – Date-Wise Financial Table", () => {
         Number(r.fd) +
         Number(r.bankTransferReceived) +
         Number(r.loanReceived) +
+        Number(r.otherIncomeReceived) +
         Number(r.miscellaneousReceived);
 
       const pay =

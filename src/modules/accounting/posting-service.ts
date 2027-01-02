@@ -30,7 +30,7 @@ export interface PostJournalCommand {
   branchId?: string | null;
   businessDate: string; // YYYY-MM-DD
   postingDate?: Date | string; // Defaults to UTC midnight of businessDate
-  sourceModule: "LOANS" | "COLLECTIONS" | "SAVINGS" | "TERM_DEPOSITS" | "EXPENSES" | "MANUAL";
+  sourceModule: "LOANS" | "COLLECTIONS" | "SAVINGS" | "TERM_DEPOSITS" | "EXPENSES" | "OTHER_INCOME" | "MANUAL";
   sourceType: string;
   sourceId?: string | null;
   description: string;

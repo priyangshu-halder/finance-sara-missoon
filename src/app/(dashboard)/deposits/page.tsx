@@ -1,8 +1,9 @@
 import React from "react";
-import { getCurrentUser, requireAnyPermission } from "@/lib/permissions/auth-guard";
+import { getCurrentUser, hasPermission, requireAnyPermission } from "@/lib/permissions/auth-guard";
 import { prisma } from "@/lib/db/prisma";
 import {
   getDepositProducts,
+  getMaturityPayoutRequests,
   getTermDepositAccounts,
 } from "@/modules/term-deposits/term-deposit-service";
 import { getSavingsAccounts } from "@/modules/savings/savings-service";
@@ -28,25 +29,33 @@ export default async function DepositsPage() {
     "savings.reports.view"
   );
 
-  const [products, accountsResult, savingsAccountsResult, customersResult, cashAccounts, companySettings] =
-    await Promise.all([
-      getDepositProducts(user),
-      getTermDepositAccounts(user, { limit: 100 }),
-      getSavingsAccounts(user, { limit: 100 }),
-      getCustomers(user, { pageSize: 100 }),
-      prisma.cashAccount.findMany({
-        where: { organizationId: user.organizationId, isActive: true },
-        orderBy: [{ accountType: "desc" }, { code: "asc" }],
-        select: {
-          id: true,
-          code: true,
-          name: true,
-          accountType: true,
-          balance: true,
-        },
-      }),
-      getCompanySettings(user.organizationId),
-    ]);
+  const [
+    products,
+    accountsResult,
+    savingsAccountsResult,
+    customersResult,
+    cashAccounts,
+    companySettings,
+    payoutRequests,
+  ] = await Promise.all([
+    getDepositProducts(user),
+    getTermDepositAccounts(user, { limit: 100 }),
+    getSavingsAccounts(user, { limit: 100 }),
+    getCustomers(user, { pageSize: 100 }),
+    prisma.cashAccount.findMany({
+      where: { organizationId: user.organizationId, isActive: true },
+      orderBy: [{ accountType: "desc" }, { code: "asc" }],
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        accountType: true,
+        balance: true,
+      },
+    }),
+    getCompanySettings(user.organizationId),
+    getMaturityPayoutRequests(user),
+  ]);
 
   // Aggregate metrics
   const totalPrincipal = accountsResult.items.reduce(
@@ -79,6 +88,7 @@ export default async function DepositsPage() {
   const serializedSavingsAccounts = JSON.parse(JSON.stringify(savingsAccountsResult.items));
   const serializedCustomers = JSON.parse(JSON.stringify(customersResult.items));
   const serializedCashAccounts = JSON.parse(JSON.stringify(cashAccounts));
+  const serializedPayoutRequests = JSON.parse(JSON.stringify(payoutRequests));
 
   const companyInfo = {
     companyName: companySettings.companyName,
@@ -97,8 +107,13 @@ export default async function DepositsPage() {
       savingsAccounts={serializedSavingsAccounts}
       customers={serializedCustomers}
       cashAccounts={serializedCashAccounts}
+      payoutRequests={serializedPayoutRequests}
       companyInfo={companyInfo}
       currentUserRole={user.roles[0]}
+      currentUserId={user.userId}
+      isAdmin={user.isSuperAdmin || user.isOrgAdmin}
+      canRequestMaturityPayout={hasPermission(user, "deposit.product.manage")}
+      canApproveMaturityPayout={hasPermission(user, "savings.withdrawal.approve")}
     />
   );
 }

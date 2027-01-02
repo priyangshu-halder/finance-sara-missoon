@@ -261,6 +261,8 @@ export default function DaybookClient({
         return "neutral";
       case "EXPENSES":
         return "warning";
+      case "OTHER_INCOME":
+        return "success";
       default:
         return "neutral";
     }
@@ -342,6 +344,7 @@ export default function DaybookClient({
                 <option value="SAVINGS">Savings</option>
                 <option value="TERM_DEPOSITS">Term Deposits (RD/FD)</option>
                 <option value="EXPENSES">Expenses</option>
+                <option value="OTHER_INCOME">Other Income</option>
                 <option value="MANUAL">Manual / Transfers</option>
               </select>
             </div>

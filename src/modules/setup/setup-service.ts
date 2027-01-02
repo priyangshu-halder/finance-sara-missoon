@@ -69,6 +69,9 @@ const BASELINE_CHART_OF_ACCOUNTS = [
   { code: "4002", name: "Loan Processing Fee Income", accountType: "INCOME", description: "Upfront documentation and loan processing fees" },
   { code: "4003", name: "Penalty and Late Fee Income", accountType: "INCOME", description: "Penalties collected on overdue installments" },
   { code: "4004", name: "Deposit Penalty & Fee Income", accountType: "INCOME", description: "Premature withdrawal penalty and deposit charges" },
+  { code: "4005", name: "Investing Income", accountType: "INCOME", description: "Cash received from investors and external capital sources" },
+  { code: "4006", name: "Service Charge Income", accountType: "INCOME", description: "Service charges collected on manual amounts or loan references" },
+  { code: "4007", name: "Miscellaneous Income", accountType: "INCOME", description: "Miscellaneous cash received for other operational purposes" },
 
   // Expenses (5000 - 5999)
   { code: "5001", name: "Branch Rent & Office Expense", accountType: "EXPENSE", description: "Monthly premises rent and office supplies" },

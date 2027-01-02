@@ -100,6 +100,7 @@ export interface CashbookDailyRecord {
   fd: string;
   bankTransferReceived: string;
   loanReceived: string;
+  otherIncomeReceived: string;
   miscellaneousReceived: string;
   totalReceived: string;
   savingsWithdrawal: string;
@@ -122,6 +123,7 @@ export interface CashbookSummaryRow {
   fd: string;
   bankTransferReceived: string;
   loanReceived: string;
+  otherIncomeReceived: string;
   miscellaneousReceived: string;
   totalReceived: string;
   savingsWithdrawal: string;
@@ -157,6 +159,7 @@ export interface DailySheetReceivedSection {
   fd: string;
   bankTransfer: string;
   loan: string;
+  otherIncome: string;
   miscellaneous: string;
   totalReceived: string; // Excludes opening
   categories: DailySheetCategoryItem[];
@@ -660,6 +663,7 @@ export interface ClassifiedEntriesResult {
   fd: Decimal;
   bankTransferReceived: Decimal;
   loanReceived: Decimal;
+  otherIncomeReceived: Decimal;
   miscReceived: Decimal;
   totalReceived: Decimal;
   savingsWithdrawal: Decimal;
@@ -707,6 +711,7 @@ export function classifyEntriesForAccount(
   let fd = new Decimal(0);
   let bankTransferReceived = new Decimal(0);
   let loanReceived = new Decimal(0);
+  let otherIncomeReceived = new Decimal(0);
   let miscReceived = new Decimal(0);
 
   let savingsWithdrawal = new Decimal(0);
@@ -789,6 +794,22 @@ export function classifyEntriesForAccount(
 
             let cat = "Miscellaneous";
             if (
+              entry.sourceModule === "OTHER_INCOME" &&
+              (entry.sourceType === "MISCELLANEOUS_INCOME" || oLine.account.code === "4007")
+            ) {
+              miscReceived = miscReceived.plus(lineAmt);
+              cat = "Miscellaneous";
+            } else if (
+              entry.sourceModule === "OTHER_INCOME" ||
+              oLine.account.code === "4005" ||
+              oLine.account.code === "4006"
+            ) {
+              otherIncomeReceived = otherIncomeReceived.plus(lineAmt);
+              cat = "Other Income";
+            } else if (oLine.account.code === "4007") {
+              miscReceived = miscReceived.plus(lineAmt);
+              cat = "Miscellaneous";
+            } else if (
               oLine.account.code === "2004" ||
               oLine.narration?.toLowerCase().includes("advance") ||
               entry.description?.toLowerCase().includes("advance")
@@ -885,7 +906,10 @@ export function classifyEntriesForAccount(
             const lineAmt = creditAmt.mul(proportion);
 
             let cat = "Miscellaneous";
-            if (
+            if (entry.sourceType === "REVERSAL") {
+              miscPayment = miscPayment.plus(lineAmt);
+              cat = "Reversal";
+            } else if (
               oLine.account.code === "2001" ||
               (entry.sourceModule === "SAVINGS" && entry.sourceType === "SAVINGS_WITHDRAWAL")
             ) {
@@ -945,6 +969,7 @@ export function classifyEntriesForAccount(
     .plus(fd)
     .plus(bankTransferReceived)
     .plus(loanReceived)
+    .plus(otherIncomeReceived)
     .plus(miscReceived);
 
   const totalPayment = savingsWithdrawal
@@ -961,6 +986,7 @@ export function classifyEntriesForAccount(
     fd,
     bankTransferReceived,
     loanReceived,
+    otherIncomeReceived,
     miscReceived,
     totalReceived,
     savingsWithdrawal,
@@ -999,16 +1025,22 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
     throw new ValidationError("Start date cannot be after end date.");
   }
 
-  // 1. Fetch all active org cash/bank accounts
+  // 1. Fetch all org cash/bank accounts (including deactivated ones so historical unified transfers net to 0)
   const orgCashAccounts = await prisma.cashAccount.findMany({
-    where: { organizationId: filter.organizationId, isActive: true },
+    where: { organizationId: filter.organizationId },
     include: { chartOfAccount: true },
-    orderBy: [{ accountType: "desc" }, { code: "asc" }],
+    orderBy: [{ isActive: "desc" }, { accountType: "desc" }, { code: "asc" }],
   });
   const allCashChartOfAccountIds = new Set(orgCashAccounts.map((c) => c.chartOfAccountId));
 
+  const activeOrgCashAccounts = orgCashAccounts.filter((c) => c.isActive);
   const isUnifiedMode = !filter.cashAccountId || filter.cashAccountId === "ALL";
-  let cashAccount = orgCashAccounts.find((c) => c.accountType === "CASH") || orgCashAccounts[0] || null;
+  let cashAccount =
+    activeOrgCashAccounts.find((c) => c.accountType === "CASH") ||
+    activeOrgCashAccounts[0] ||
+    orgCashAccounts.find((c) => c.accountType === "CASH") ||
+    orgCashAccounts[0] ||
+    null;
 
   if (!isUnifiedMode && filter.cashAccountId) {
     const specific = await prisma.cashAccount.findUnique({
@@ -1104,6 +1136,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
   let sumFd = new Decimal(0);
   let sumBankTransferReceived = new Decimal(0);
   let sumLoanReceived = new Decimal(0);
+  let sumOtherIncomeReceived = new Decimal(0);
   let sumMiscReceived = new Decimal(0);
   let sumTotalReceived = new Decimal(0);
 
@@ -1139,6 +1172,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
       fd: totals.fd.toFixed(2),
       bankTransferReceived: totals.bankTransferReceived.toFixed(2),
       loanReceived: totals.loanReceived.toFixed(2),
+      otherIncomeReceived: totals.otherIncomeReceived.toFixed(2),
       miscellaneousReceived: totals.miscReceived.toFixed(2),
       totalReceived: totals.totalReceived.toFixed(2),
       savingsWithdrawal: totals.savingsWithdrawal.toFixed(2),
@@ -1159,6 +1193,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
     sumFd = sumFd.plus(totals.fd);
     sumBankTransferReceived = sumBankTransferReceived.plus(totals.bankTransferReceived);
     sumLoanReceived = sumLoanReceived.plus(totals.loanReceived);
+    sumOtherIncomeReceived = sumOtherIncomeReceived.plus(totals.otherIncomeReceived);
     sumMiscReceived = sumMiscReceived.plus(totals.miscReceived);
     sumTotalReceived = sumTotalReceived.plus(totals.totalReceived);
 
@@ -1184,6 +1219,7 @@ export async function getCashbook(caller: AuthenticatedUser, filter: CashbookFil
     fd: sumFd.toFixed(2),
     bankTransferReceived: sumBankTransferReceived.toFixed(2),
     loanReceived: sumLoanReceived.toFixed(2),
+    otherIncomeReceived: sumOtherIncomeReceived.toFixed(2),
     miscellaneousReceived: sumMiscReceived.toFixed(2),
     totalReceived: sumTotalReceived.toFixed(2),
     savingsWithdrawal: sumSavingsWithdrawal.toFixed(2),
@@ -1277,10 +1313,9 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     throw new ValidationError("Business date must be a valid YYYY-MM-DD string.");
   }
 
-  // 1. Fetch all active cash & bank accounts
+  // 1. Fetch all cash & bank accounts (including deactivated ones so historical unified transfers net to 0)
   const cashWhere: Prisma.CashAccountWhereInput = {
     organizationId: filter.organizationId,
-    isActive: true,
   };
   if (filter.branchId) {
     cashWhere.branchId = filter.branchId;
@@ -1289,8 +1324,9 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
   const cashAccounts = await prisma.cashAccount.findMany({
     where: cashWhere,
     include: { chartOfAccount: true },
-    orderBy: [{ accountType: "desc" }, { code: "asc" }],
+    orderBy: [{ isActive: "desc" }, { accountType: "desc" }, { code: "asc" }],
   });
+  const activeCashAccounts = cashAccounts.filter((c) => c.isActive);
 
   const accountSummaries = [];
   let aggregateOpening = Money.zero();
@@ -1354,7 +1390,10 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
   const isUnifiedSheet = filter.cashAccountId === "ALL";
   let selectedCashAccount = !isUnifiedSheet && filter.cashAccountId
     ? cashAccounts.find((c) => c.id === filter.cashAccountId)
-    : cashAccounts.find((c) => c.accountType === "CASH") || cashAccounts[0];
+    : activeCashAccounts.find((c) => c.accountType === "CASH") ||
+      activeCashAccounts[0] ||
+      cashAccounts.find((c) => c.accountType === "CASH") ||
+      cashAccounts[0];
 
   if (!selectedCashAccount && cashAccounts.length > 0) {
     selectedCashAccount = cashAccounts[0];
@@ -1420,6 +1459,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
   let fd = new Decimal(0);
   let bankTransferReceived = new Decimal(0);
   let loanReceived = new Decimal(0);
+  let otherIncomeReceived = new Decimal(0);
   let miscReceived = new Decimal(0);
 
   let savingsWithdrawal = new Decimal(0);
@@ -1481,6 +1521,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     fd = classified.fd;
     bankTransferReceived = classified.bankTransferReceived;
     loanReceived = classified.loanReceived;
+    otherIncomeReceived = classified.otherIncomeReceived;
     miscReceived = classified.miscReceived;
 
     savingsWithdrawal = classified.savingsWithdrawal;
@@ -1500,6 +1541,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     .plus(fd)
     .plus(bankTransferReceived)
     .plus(loanReceived)
+    .plus(otherIncomeReceived)
     .plus(miscReceived);
 
   const totalPayment = savingsWithdrawal
@@ -1540,6 +1582,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
     { key: "fd", label: "FD", amount: fd.toFixed(2) },
     { key: "bankTransfer", label: "Bank Transfer", amount: bankTransferReceived.toFixed(2) },
     { key: "loan", label: "Loan", amount: loanReceived.toFixed(2) },
+    { key: "otherIncome", label: "Other Income", amount: otherIncomeReceived.toFixed(2) },
     { key: "miscellaneous", label: "Miscellaneous", amount: miscReceived.toFixed(2) },
     { key: "totalReceived", label: "Total Received", amount: totalReceived.toFixed(2) },
   ];
@@ -1564,7 +1607,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
           glCode: selectedCashAccount.chartOfAccount.code,
         }
       : null,
-    cashAccounts: cashAccounts.map((ca) => ({
+    cashAccounts: activeCashAccounts.map((ca) => ({
       id: ca.id,
       code: ca.code,
       name: ca.name,
@@ -1580,6 +1623,7 @@ export async function getDailySheet(caller: AuthenticatedUser, filter: DailyShee
       fd: fd.toFixed(2),
       bankTransfer: bankTransferReceived.toFixed(2),
       loan: loanReceived.toFixed(2),
+      otherIncome: otherIncomeReceived.toFixed(2),
       miscellaneous: miscReceived.toFixed(2),
       totalReceived: totalReceived.toFixed(2),
       categories: receivedCategories,

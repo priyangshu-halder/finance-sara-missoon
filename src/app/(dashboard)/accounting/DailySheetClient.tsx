@@ -72,6 +72,7 @@ interface DailySheetData {
     fd: string;
     bankTransfer: string;
     loan: string;
+    otherIncome: string;
     miscellaneous: string;
     totalReceived: string;
     categories: CategoryItem[];
@@ -493,24 +494,37 @@ export function DailySheetClient({
             </span>
           </div>
 
-          {/* 8. Miscellaneous */}
+          {/* 8. Other Income */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              8. Miscellaneous
+              8. Other Income
+            </span>
+            <div className="text-lg font-mono font-extrabold text-emerald-700 mt-2">
+              ₹{parseFloat(received.otherIncome || "0").toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+            </div>
+            <span className="text-[10px] text-slate-400 mt-0.5 block">
+              Investing & service charges
+            </span>
+          </div>
+
+          {/* 9. Miscellaneous */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm hover:border-slate-300 transition">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+              9. Miscellaneous
             </span>
             <div className="text-lg font-mono font-extrabold text-slate-800 mt-2">
               ₹{parseFloat(received.miscellaneous).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
             </div>
             <span className="text-[10px] text-slate-400 mt-0.5 block">
-              Savings, capital & misc
+              Misc income & uncategorized
             </span>
           </div>
 
-          {/* 9. Total Received (Summary Block) */}
+          {/* 10. Total Received (Summary Block) */}
           <div className="col-span-2 sm:col-span-1 lg:col-span-2 bg-gradient-to-br from-emerald-500 to-teal-700 text-white rounded-xl p-4 shadow-md flex flex-col justify-between">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-100">
-                9. Total Received
+                10. Total Received
               </span>
               <ArrowDownLeft className="h-4 w-4 text-emerald-200" />
             </div>

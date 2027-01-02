@@ -1047,10 +1047,22 @@ export async function getFinancialStatementsReport(
   const payload = parsed.data;
 
   // 1. Fetch Chart of Accounts for organization
-  const coaList = await prisma.chartOfAccount.findMany({
-    where: { organizationId: payload.organizationId },
-    orderBy: { code: "asc" },
-  });
+  const [coaList, orgCashAccounts] = await Promise.all([
+    prisma.chartOfAccount.findMany({
+      where: { organizationId: payload.organizationId },
+      orderBy: { code: "asc" },
+    }),
+    prisma.cashAccount.findMany({
+      where: { organizationId: payload.organizationId },
+      select: { chartOfAccountId: true, isActive: true },
+    }),
+  ]);
+
+  // Track ChartOfAccount IDs mapped strictly to deactivated cash/bank accounts
+  const cashCoaStatus = new Map<string, boolean>();
+  for (const ca of orgCashAccounts) {
+    cashCoaStatus.set(ca.chartOfAccountId, (cashCoaStatus.get(ca.chartOfAccountId) ?? false) || ca.isActive);
+  }
 
   const coaMap = new Map(coaList.map((c) => [c.id, c]));
 
@@ -1144,7 +1156,10 @@ export async function getFinancialStatementsReport(
     if (coa.accountType === "ASSET") {
       const net = totals.debit.minus(totals.credit);
       totalAssets = totalAssets.plus(net);
-      assetItems.push({ code: coa.code, name: coa.name, amount: net.toFixed(4) });
+      const isDeactivatedZeroCash = cashCoaStatus.get(coa.id) === false && net.isZero();
+      if (!isDeactivatedZeroCash) {
+        assetItems.push({ code: coa.code, name: coa.name, amount: net.toFixed(4) });
+      }
     } else if (coa.accountType === "LIABILITY") {
       const net = totals.credit.minus(totals.debit);
       totalLiabilities = totalLiabilities.plus(net);

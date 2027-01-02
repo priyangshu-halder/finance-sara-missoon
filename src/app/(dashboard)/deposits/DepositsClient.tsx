@@ -135,6 +135,37 @@ interface CompanyInfo {
   companyRegistrationDetails?: string;
 }
 
+interface MaturityPayoutRequestItem {
+  id: string;
+  accountId: string;
+  accountNumber: string;
+  productType: string;
+  customerId: string;
+  customerName: string;
+  customerCode: string;
+  principal: string;
+  currentBalance: string;
+  maturityDate: string;
+  projectedMaturityValue: string;
+  payoutAmount: string;
+  payoutDate: string;
+  destination: "CASH" | "SAVINGS";
+  cashAccountId: string | null;
+  cashAccountLabel: string | null;
+  savingsAccountId: string | null;
+  savingsAccountNumber: string | null;
+  note: string | null;
+  status: "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
+  makerId: string | null;
+  makerName: string;
+  requestedAt: string;
+  checkerId: string | null;
+  checkerName: string | null;
+  reviewedAt: string | null;
+  reviewComments: string | null;
+  closureJournalEntryId: string | null;
+}
+
 interface DepositsClientProps {
   summary: {
     totalTermDepositBalance: string;
@@ -148,8 +179,17 @@ interface DepositsClientProps {
   savingsAccounts: SavingsAccountOption[];
   customers: CustomerItem[];
   cashAccounts: CashAccountItem[];
+  payoutRequests: MaturityPayoutRequestItem[];
   companyInfo: CompanyInfo;
   currentUserRole: string;
+  currentUserId: string;
+  isAdmin: boolean;
+  canRequestMaturityPayout: boolean;
+  canApproveMaturityPayout: boolean;
+}
+
+function isFdProduct(productType: string): boolean {
+  return productType === "FD" || productType === "FIXED_DEPOSIT";
 }
 
 function computeMaturityDate(depositDate: string, termMonths: number): string {
@@ -200,8 +240,13 @@ export function DepositsClient({
   savingsAccounts,
   customers,
   cashAccounts,
+  payoutRequests,
   companyInfo,
   currentUserRole,
+  currentUserId,
+  isAdmin,
+  canRequestMaturityPayout,
+  canApproveMaturityPayout,
 }: DepositsClientProps) {
   const router = useRouter();
 
@@ -253,12 +298,14 @@ export function DepositsClient({
   // TAB 2: FIXED DEPOSIT (FD) CERTIFICATE STATE
   // ----------------------------------------------------
   const [fdCustomerSearch, setFdCustomerSearch] = useState("");
+  const [fdFilterStatus, setFdFilterStatus] = useState<"ALL" | "WITH_FD" | "WITHOUT_FD">("ALL");
+  const [showActiveFds, setShowActiveFds] = useState(false);
   const [selectedFdCustomer, setSelectedFdCustomer] = useState<CustomerItem | null>(null);
   const [selectedFdAccountId, setSelectedFdAccountId] = useState<string | null>(null);
   const [isFdApproved, setIsFdApproved] = useState(false);
 
   const fdProducts = useMemo(() => {
-    return productsList.filter((p) => p.productType === "FD" || p.productType === "FIXED_DEPOSIT");
+    return productsList.filter((p) => isFdProduct(p.productType));
   }, [productsList]);
 
   const getDefaultFdForm = () => {
@@ -435,6 +482,34 @@ export function DepositsClient({
   );
   const [withdrawSavingsId, setWithdrawSavingsId] = useState("");
   const [prematureReason, setPrematureReason] = useState("Customer requested premature closure");
+  const [payoutRequestFilter, setPayoutRequestFilter] = useState<
+    "ALL" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED"
+  >("ALL");
+  const [reviewingPayoutRequest, setReviewingPayoutRequest] =
+    useState<MaturityPayoutRequestItem | null>(null);
+  const [reviewComments, setReviewComments] = useState("");
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [isReviewActionLoading, setIsReviewActionLoading] = useState(false);
+
+  const pendingPayoutRequestByAccountId = useMemo(() => {
+    const map = new Map<string, MaturityPayoutRequestItem>();
+    for (const req of payoutRequests) {
+      if (req.status === "PENDING_APPROVAL") {
+        map.set(req.accountId, req);
+      }
+    }
+    return map;
+  }, [payoutRequests]);
+
+  const pendingPayoutCount = useMemo(
+    () => payoutRequests.filter((r) => r.status === "PENDING_APPROVAL").length,
+    [payoutRequests]
+  );
+
+  const filteredPayoutRequests = useMemo(() => {
+    if (payoutRequestFilter === "ALL") return payoutRequests;
+    return payoutRequests.filter((r) => r.status === payoutRequestFilter);
+  }, [payoutRequests, payoutRequestFilter]);
 
   // ----------------------------------------------------
   // FILTERED CUSTOMERS LISTS
@@ -456,15 +531,43 @@ export function DepositsClient({
     });
   }, [customers, accounts, rdCustomerSearch, rdFilterStatus]);
 
+  const activeFdAccounts = useMemo(() => {
+    return accounts.filter(
+      (a) => isFdProduct(a.product.productType) && a.status === "ACTIVE"
+    );
+  }, [accounts]);
+
+  const filteredActiveFdAccounts = useMemo(() => {
+    const query = fdCustomerSearch.trim().toLowerCase();
+    if (!query) return activeFdAccounts;
+    return activeFdAccounts.filter(
+      (a) =>
+        a.accountNumber.toLowerCase().includes(query) ||
+        a.customer.fullName.toLowerCase().includes(query) ||
+        a.customer.customerCode.toLowerCase().includes(query) ||
+        a.customer.phone.includes(query)
+    );
+  }, [activeFdAccounts, fdCustomerSearch]);
+
   const filteredFdCustomers = useMemo(() => {
+    const query = fdCustomerSearch.trim().toLowerCase();
     return customers.filter((c) => {
-      return (
-        c.fullName.toLowerCase().includes(fdCustomerSearch.toLowerCase()) ||
-        c.customerCode.toLowerCase().includes(fdCustomerSearch.toLowerCase()) ||
-        c.phone.includes(fdCustomerSearch)
-      );
+      const matchesCustomer =
+        !query ||
+        c.fullName.toLowerCase().includes(query) ||
+        c.customerCode.toLowerCase().includes(query) ||
+        c.phone.includes(query) ||
+        activeFdAccounts.some(
+          (a) => a.customer.id === c.id && a.accountNumber.toLowerCase().includes(query)
+        );
+
+      const hasActiveFd = activeFdAccounts.some((a) => a.customer.id === c.id);
+
+      if (fdFilterStatus === "WITH_FD") return matchesCustomer && hasActiveFd;
+      if (fdFilterStatus === "WITHOUT_FD") return matchesCustomer && !hasActiveFd;
+      return matchesCustomer;
     });
-  }, [customers, fdCustomerSearch]);
+  }, [customers, activeFdAccounts, fdCustomerSearch, fdFilterStatus]);
 
   const filteredWithdrawCustomers = useMemo(() => {
     return customers.filter((c) => {
@@ -503,11 +606,27 @@ export function DepositsClient({
   const customerFdAccounts = useMemo(() => {
     if (!selectedFdCustomer) return [];
     return accounts.filter(
-      (a) =>
-        a.customer.id === selectedFdCustomer.id &&
-        (a.product.productType === "FD" || a.product.productType === "FIXED_DEPOSIT")
+      (a) => a.customer.id === selectedFdCustomer.id && isFdProduct(a.product.productType)
     );
   }, [selectedFdCustomer, accounts]);
+
+  const handleSelectFdAccount = (fd: TermDepositAccountItem) => {
+    const cust = customers.find((c) => c.id === fd.customer.id) || fd.customer;
+    setSelectedFdCustomer(cust);
+    setSelectedFdAccountId(fd.id);
+    setFdCertForm({
+      principalAmount: fd.principal,
+      termMonths: computeMonthsBetween(fd.depositDate, fd.maturityDate),
+      maturityAmount: fd.projectedMaturityValue,
+      nomineeName: fd.nomineeName || "",
+      nomineeRelation: fd.nomineeRelation || "Spouse",
+      depositDate: fd.depositDate,
+      maturityDate: fd.maturityDate,
+      cashAccountId: cashAccounts[0]?.id || "",
+    });
+    setIsFdApproved(true);
+    setShowActiveFds(false);
+  };
 
   const activeFdAccount = useMemo(() => {
     if (!customerFdAccounts.length) return null;
@@ -838,24 +957,35 @@ export function DepositsClient({
 
     try {
       if (withdrawMode === "MATURITY") {
-        const payout = withdrawPayoutAmount || activeWithdrawAccount.projectedMaturityValue;
-        const res = await fetch(`/api/term-deposits/accounts/${activeWithdrawAccount.id}/payout`, {
+        const payoutRaw = withdrawPayoutAmount || activeWithdrawAccount.projectedMaturityValue;
+        const payoutDec = new Decimal(payoutRaw);
+        if (payoutDec.lte(0)) {
+          throw new Error("Maturity payout amount must be greater than zero");
+        }
+        if (withdrawDestination === "SAVINGS" && !withdrawSavingsId) {
+          throw new Error("Please select a savings account for payout");
+        }
+
+        const res = await fetch("/api/term-deposits/payout-requests", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            payoutAmount: parseFloat(payout).toFixed(4),
+            accountId: activeWithdrawAccount.id,
+            payoutAmount: payoutDec.toFixed(4),
             payoutDate: withdrawDate,
-            cashAccountId: withdrawDestination === "CASH" ? withdrawCashId : undefined,
+            cashAccountId: withdrawDestination === "CASH" ? withdrawCashId || undefined : undefined,
             savingsAccountId: withdrawDestination === "SAVINGS" ? withdrawSavingsId : undefined,
           }),
         });
 
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.error?.message || "Failed to process maturity withdrawal");
+          throw new Error(data.error?.message || "Failed to submit maturity payout request");
         }
 
-        setSuccessMsg(`Maturity payout of ₹${payout} disbursed for account #${activeWithdrawAccount.accountNumber}`);
+        setSuccessMsg(
+          `Maturity payout request of ₹${Number(payoutDec.toFixed(2)).toLocaleString("en-IN")} for account #${activeWithdrawAccount.accountNumber} submitted for checker approval. No funds have been disbursed yet.`
+        );
       } else {
         // Premature withdrawal
         const closureAmt = withdrawPayoutAmount || activeWithdrawAccount.currentBalance;
@@ -884,6 +1014,91 @@ export function DepositsClient({
       setErrorMsg((err as Error).message);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleOpenPayoutReview = (request: MaturityPayoutRequestItem) => {
+    setReviewingPayoutRequest(request);
+    setReviewComments("");
+    setReviewError(null);
+  };
+
+  const handleApprovePayoutRequest = async () => {
+    if (!reviewingPayoutRequest) return;
+    setIsReviewActionLoading(true);
+    setReviewError(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const res = await fetch(
+        `/api/term-deposits/payout-requests/${reviewingPayoutRequest.id}/approve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reason: reviewComments.trim() || undefined,
+          }),
+        }
+      );
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to approve maturity payout request");
+      }
+
+      setSuccessMsg(
+        `Maturity payout of ₹${Number(reviewingPayoutRequest.payoutAmount).toLocaleString("en-IN")} approved and disbursed for account #${reviewingPayoutRequest.accountNumber}.`
+      );
+      setReviewingPayoutRequest(null);
+      setReviewComments("");
+      router.refresh();
+    } catch (err: unknown) {
+      setReviewError((err as Error).message);
+    } finally {
+      setIsReviewActionLoading(false);
+    }
+  };
+
+  const handleRejectPayoutRequest = async () => {
+    if (!reviewingPayoutRequest) return;
+    if (reviewComments.trim().length < 3) {
+      setReviewError("Please provide a rejection reason (at least 3 characters).");
+      return;
+    }
+
+    setIsReviewActionLoading(true);
+    setReviewError(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const res = await fetch(
+        `/api/term-deposits/payout-requests/${reviewingPayoutRequest.id}/reject`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reason: reviewComments.trim(),
+          }),
+        }
+      );
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to reject maturity payout request");
+      }
+
+      setSuccessMsg(
+        `Maturity payout request for account #${reviewingPayoutRequest.accountNumber} was rejected.`
+      );
+      setReviewingPayoutRequest(null);
+      setReviewComments("");
+      router.refresh();
+    } catch (err: unknown) {
+      setReviewError((err as Error).message);
+    } finally {
+      setIsReviewActionLoading(false);
     }
   };
 
@@ -1042,6 +1257,11 @@ export function DepositsClient({
           >
             <CreditCard className="h-4 w-4" />
             Withdraw (Maturity & Premature Settlement)
+            {pendingPayoutCount > 0 && (
+              <Badge variant="warning" className="ml-1 text-xs font-semibold">
+                {pendingPayoutCount} Pending
+              </Badge>
+            )}
           </button>
         </nav>
 
@@ -1587,13 +1807,78 @@ export function DepositsClient({
           {/* Customer Selection Card */}
           <Card className="border border-slate-200 shadow-sm print:hidden">
             <CardHeader className="pb-3 border-b border-slate-100">
-              <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <User className="h-4 w-4 text-indigo-600" />
-                Select Customer for Fixed Deposit (FD) Certificate
-              </CardTitle>
-              <CardDescription className="text-xs text-slate-500">
-                Choose customer to generate an authentic Fixed Deposit Certificate or view existing certificates.
-              </CardDescription>
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <User className="h-4 w-4 text-indigo-600" />
+                    Select Customer for Fixed Deposit (FD) Certificate
+                  </CardTitle>
+                  <CardDescription className="text-xs text-slate-500">
+                    Choose customer to generate an authentic Fixed Deposit Certificate or view existing active FDs.
+                  </CardDescription>
+                </div>
+
+                {/* Filter pills & View Active FDs button */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFdFilterStatus("ALL");
+                        setShowActiveFds(false);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        fdFilterStatus === "ALL" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      All Customers
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFdFilterStatus("WITH_FD");
+                        setShowActiveFds(true);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        fdFilterStatus === "WITH_FD"
+                          ? "bg-white text-indigo-700 shadow-xs font-bold"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      Has Active FD
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFdFilterStatus("WITHOUT_FD");
+                        setShowActiveFds(false);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        fdFilterStatus === "WITHOUT_FD"
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      No Active FD
+                    </button>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={showActiveFds ? "primary" : "outline"}
+                    onClick={() => setShowActiveFds((prev) => !prev)}
+                    className={
+                      showActiveFds
+                        ? "bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                        : "bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50 text-xs font-semibold"
+                    }
+                  >
+                    <Filter className="h-3.5 w-3.5" />
+                    {showActiveFds ? "Hide Active FDs" : "View Active FDs"} ({activeFdAccounts.length})
+                  </Button>
+                </div>
+              </div>
             </CardHeader>
             <CardContent className="pt-4 space-y-4">
               <div className="flex flex-col sm:flex-row gap-3">
@@ -1603,7 +1888,7 @@ export function DepositsClient({
                     type="text"
                     value={fdCustomerSearch}
                     onChange={(e) => setFdCustomerSearch(e.target.value)}
-                    placeholder="Search customer by name, code or mobile..."
+                    placeholder="Search by customer name, code, mobile, or FDR no..."
                     className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -1627,6 +1912,109 @@ export function DepositsClient({
                 </select>
               </div>
 
+              {/* Active FDs List / Selection Table */}
+              {showActiveFds && (
+                <div className="border border-indigo-200 rounded-xl overflow-hidden bg-white">
+                  <div className="px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Award className="h-4 w-4 text-indigo-600" />
+                      <span className="text-xs font-bold text-indigo-950">
+                        Active Fixed Deposits ({filteredActiveFdAccounts.length}
+                        {fdCustomerSearch.trim() ? ` of ${activeFdAccounts.length}` : ""})
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-indigo-700">
+                      Click Select to view or print a certificate
+                    </span>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto">
+                    <Table>
+                      <TableHeader className="bg-slate-50">
+                        <TableRow>
+                          <TableHead className="font-bold">FDR No.</TableHead>
+                          <TableHead className="font-bold">Customer</TableHead>
+                          <TableHead className="font-bold text-right">Principal</TableHead>
+                          <TableHead className="font-bold text-right">Maturity Value</TableHead>
+                          <TableHead className="font-bold">Deposit Date</TableHead>
+                          <TableHead className="font-bold">Maturity Date</TableHead>
+                          <TableHead className="text-center font-bold">Status</TableHead>
+                          <TableHead className="text-right font-bold">Action</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {filteredActiveFdAccounts.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={8} className="p-0">
+                              <TableEmptyState
+                                message={
+                                  fdCustomerSearch.trim()
+                                    ? "No active Fixed Deposits match your search."
+                                    : "No active Fixed Deposits found."
+                                }
+                              />
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          filteredActiveFdAccounts.map((fd) => {
+                            const isSelected = selectedFdAccountId === fd.id;
+                            return (
+                              <TableRow
+                                key={fd.id}
+                                className={isSelected ? "bg-indigo-50/60" : "hover:bg-slate-50/70"}
+                              >
+                                <TableCell className="font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
+                                  {fd.accountNumber}
+                                </TableCell>
+                                <TableCell>
+                                  <div className="text-xs font-bold text-slate-900">
+                                    {fd.customer.fullName}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {fd.customer.customerCode} • {fd.customer.phone}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="text-right text-xs font-bold text-slate-900 whitespace-nowrap">
+                                  ₹{Number(fd.principal).toLocaleString("en-IN")}
+                                </TableCell>
+                                <TableCell className="text-right text-xs font-bold text-emerald-700 whitespace-nowrap">
+                                  ₹{Number(fd.projectedMaturityValue).toLocaleString("en-IN")}
+                                </TableCell>
+                                <TableCell className="text-xs text-slate-700 whitespace-nowrap">
+                                  {fd.depositDate}
+                                </TableCell>
+                                <TableCell className="text-xs text-slate-700 whitespace-nowrap">
+                                  {fd.maturityDate}
+                                </TableCell>
+                                <TableCell className="text-center">
+                                  <Badge variant="success" className="text-[10px] font-bold">
+                                    {fd.status}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={isSelected ? "secondary" : "primary"}
+                                    onClick={() => handleSelectFdAccount(fd)}
+                                    className={
+                                      isSelected
+                                        ? "h-7 text-xs font-semibold"
+                                        : "h-7 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white"
+                                    }
+                                  >
+                                    {isSelected ? "Selected" : "Select"}
+                                  </Button>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+
               {/* Customer Selected Pills / Existing FDs */}
               {selectedFdCustomer && (
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
@@ -1642,24 +2030,12 @@ export function DepositsClient({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {customerFdAccounts.map((fd) => (
                       <button
+                        type="button"
                         key={fd.id}
-                        onClick={() => {
-                          setSelectedFdAccountId(fd.id);
-                          setFdCertForm({
-                            principalAmount: fd.principal,
-                            termMonths: computeMonthsBetween(fd.depositDate, fd.maturityDate),
-                            maturityAmount: fd.projectedMaturityValue,
-                            nomineeName: fd.nomineeName || "",
-                            nomineeRelation: fd.nomineeRelation || "Spouse",
-                            depositDate: fd.depositDate,
-                            maturityDate: fd.maturityDate,
-                            cashAccountId: cashAccounts[0]?.id || "",
-                          });
-                          setIsFdApproved(true);
-                        }}
+                        onClick={() => handleSelectFdAccount(fd)}
                         className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition ${
                           selectedFdAccountId === fd.id
                             ? "bg-indigo-600 text-white border-indigo-600"
@@ -1667,10 +2043,12 @@ export function DepositsClient({
                         }`}
                       >
                         {fd.accountNumber} (₹{Number(fd.principal).toLocaleString("en-IN")})
+                        {fd.status !== "ACTIVE" ? ` • ${fd.status}` : ""}
                       </button>
                     ))}
 
                     <Button
+                      type="button"
                       size="sm"
                       variant="outline"
                       onClick={() => {
@@ -2098,6 +2476,13 @@ export function DepositsClient({
                               ₹{Number(acc.currentBalance).toLocaleString("en-IN")}
                             </span>
                           </div>
+                          {pendingPayoutRequestByAccountId.has(acc.id) && (
+                            <div className="mt-2 pt-2 border-t border-amber-200/80">
+                              <Badge variant="warning" className="text-[10px] font-bold">
+                                Pending Checker Approval
+                              </Badge>
+                            </div>
+                          )}
                         </div>
                       ))
                     )}
@@ -2259,10 +2644,27 @@ export function DepositsClient({
                     </div>
                   )}
 
-                  <div className="pt-2">
+                  {withdrawMode === "MATURITY" &&
+                    pendingPayoutRequestByAccountId.has(activeWithdrawAccount.id) && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
+                        <Clock className="h-4 w-4 text-amber-600 shrink-0" />
+                        <span>
+                          A maturity payout request for{" "}
+                          <strong>{activeWithdrawAccount.accountNumber}</strong> is already pending
+                          checker approval. Review it in the requests table below.
+                        </span>
+                      </div>
+                    )}
+
+                  <div className="pt-2 space-y-2">
                     <Button
                       type="submit"
-                      disabled={isLoading}
+                      disabled={
+                        isLoading ||
+                        (withdrawMode === "MATURITY" &&
+                          (!canRequestMaturityPayout ||
+                            pendingPayoutRequestByAccountId.has(activeWithdrawAccount.id)))
+                      }
                       className={`w-full py-2.5 font-extrabold text-sm text-white shadow-md ${
                         withdrawMode === "MATURITY"
                           ? "bg-emerald-600 hover:bg-emerald-700"
@@ -2270,18 +2672,412 @@ export function DepositsClient({
                       }`}
                     >
                       {isLoading
-                        ? "Processing Disbursement..."
+                        ? withdrawMode === "MATURITY"
+                          ? "Submitting Request..."
+                          : "Processing Disbursement..."
                         : withdrawMode === "MATURITY"
                         ? "Disburse Full Maturity Payout"
                         : "Execute Premature Withdrawal"}
                     </Button>
+                    {withdrawMode === "MATURITY" && (
+                      <p className="text-[11px] text-slate-500 text-center">
+                        Clicking &ldquo;Disburse Full Maturity Payout&rdquo; submits this request for
+                        checker review. Funds are disbursed only after a checker clicks Review and
+                        Approve below.
+                      </p>
+                    )}
                   </div>
                 </form>
               </CardContent>
             </Card>
           )}
+
+          {/* Checker Review Table: All Maturity Payout Requests */}
+          <Card className="border border-slate-200 shadow-sm">
+            <CardHeader className="pb-3 border-b border-slate-100">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-indigo-600" />
+                    Maturity Payout Requests (Checker Review)
+                  </CardTitle>
+                  <CardDescription className="text-xs text-slate-500">
+                    Every maker request for Full Maturity Payout appears here. Click Review to
+                    inspect details and approve disbursement.
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs">
+                  {(
+                    [
+                      { key: "ALL", label: `All (${payoutRequests.length})` },
+                      { key: "PENDING_APPROVAL", label: `Pending (${pendingPayoutCount})` },
+                      { key: "APPROVED", label: "Approved" },
+                      { key: "REJECTED", label: "Rejected" },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      type="button"
+                      key={item.key}
+                      onClick={() => setPayoutRequestFilter(item.key)}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        payoutRequestFilter === item.key
+                          ? "bg-white text-indigo-700 shadow-xs font-bold"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader className="bg-slate-50">
+                  <TableRow>
+                    <TableHead className="font-bold">Account No.</TableHead>
+                    <TableHead className="font-bold">Customer</TableHead>
+                    <TableHead className="font-bold text-right">Payout Amount</TableHead>
+                    <TableHead className="font-bold">Payout Date</TableHead>
+                    <TableHead className="font-bold">Destination</TableHead>
+                    <TableHead className="font-bold">Requested By</TableHead>
+                    <TableHead className="text-center font-bold">Status</TableHead>
+                    <TableHead className="text-right font-bold">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredPayoutRequests.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} className="p-0">
+                        <TableEmptyState message="No maturity payout requests found." />
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    filteredPayoutRequests.map((req) => {
+                      const isPending = req.status === "PENDING_APPROVAL";
+                      return (
+                        <TableRow
+                          key={req.id}
+                          className={isPending ? "bg-amber-50/30 hover:bg-amber-50/50" : "hover:bg-slate-50/70"}
+                        >
+                          <TableCell className="whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-xs text-slate-900">
+                                {req.accountNumber}
+                              </span>
+                              <Badge
+                                variant={isFdProduct(req.productType) ? "info" : "neutral"}
+                                className="text-[10px] font-bold"
+                              >
+                                {req.productType}
+                              </Badge>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="text-xs font-bold text-slate-900">
+                              {req.customerName}
+                            </div>
+                            <div className="text-[11px] text-slate-500">{req.customerCode}</div>
+                          </TableCell>
+                          <TableCell className="text-right text-xs font-bold text-emerald-700 whitespace-nowrap">
+                            ₹{Number(req.payoutAmount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-700 whitespace-nowrap">
+                            {req.payoutDate}
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-700 whitespace-nowrap">
+                            {req.destination === "SAVINGS"
+                              ? `Savings (${req.savingsAccountNumber || "Linked"})`
+                              : req.cashAccountLabel || "Cash Desk"}
+                          </TableCell>
+                          <TableCell>
+                            <div className="text-xs font-medium text-slate-800">{req.makerName}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {new Date(req.requestedAt).toLocaleString("en-IN", {
+                                dateStyle: "medium",
+                                timeStyle: "short",
+                              })}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <Badge
+                              variant={
+                                req.status === "APPROVED"
+                                  ? "success"
+                                  : req.status === "REJECTED"
+                                  ? "danger"
+                                  : "warning"
+                              }
+                              className="text-[10px] font-bold whitespace-nowrap"
+                            >
+                              {req.status === "PENDING_APPROVAL" ? "PENDING" : req.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right whitespace-nowrap">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={isPending ? "primary" : "outline"}
+                              onClick={() => handleOpenPayoutReview(req)}
+                              className={
+                                isPending
+                                  ? "h-7 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white"
+                                  : "h-7 text-xs font-semibold"
+                              }
+                            >
+                              {isPending && canApproveMaturityPayout ? "Review" : "View"}
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
         </div>
       )}
+
+      {/* ==================================================== */}
+      {/* MATURITY PAYOUT REVIEW & APPROVAL MODAL */}
+      {/* ==================================================== */}
+      {reviewingPayoutRequest && (() => {
+        const isPending = reviewingPayoutRequest.status === "PENDING_APPROVAL";
+        const isSelfSubmitted =
+          !!reviewingPayoutRequest.makerId &&
+          reviewingPayoutRequest.makerId === currentUserId &&
+          !isAdmin;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto border border-slate-200">
+              <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white z-10">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-indigo-50 text-indigo-700 rounded-lg">
+                    <ShieldCheck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Review Maturity Payout Request
+                    </h3>
+                    <p className="text-xs text-slate-500 font-mono">
+                      {reviewingPayoutRequest.accountNumber} • {reviewingPayoutRequest.productType}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewingPayoutRequest(null);
+                    setReviewError(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-5">
+                {reviewError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+                    <span>{reviewError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Request Status
+                  </span>
+                  <Badge
+                    variant={
+                      reviewingPayoutRequest.status === "APPROVED"
+                        ? "success"
+                        : reviewingPayoutRequest.status === "REJECTED"
+                        ? "danger"
+                        : "warning"
+                    }
+                    className="text-xs font-bold"
+                  >
+                    {reviewingPayoutRequest.status === "PENDING_APPROVAL"
+                      ? "PENDING APPROVAL"
+                      : reviewingPayoutRequest.status}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                  <div>
+                    <span className="text-slate-500 block">Customer</span>
+                    <strong className="text-slate-900">{reviewingPayoutRequest.customerName}</strong>
+                    <span className="text-slate-500 block">{reviewingPayoutRequest.customerCode}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Account Number</span>
+                    <strong className="text-slate-900 font-mono">
+                      {reviewingPayoutRequest.accountNumber}
+                    </strong>
+                    <span className="text-slate-500 block">{reviewingPayoutRequest.productType}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Principal Deposited</span>
+                    <strong className="text-slate-900">
+                      ₹{Number(reviewingPayoutRequest.principal).toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                      })}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Current Balance</span>
+                    <strong className="text-slate-900">
+                      ₹{Number(reviewingPayoutRequest.currentBalance).toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                      })}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Maturity Date</span>
+                    <strong className="text-slate-900">{reviewingPayoutRequest.maturityDate}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Requested Disbursement Date</span>
+                    <strong className="text-slate-900">{reviewingPayoutRequest.payoutDate}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Requested Payout Amount</span>
+                    <strong className="text-base font-black text-emerald-700">
+                      ₹{Number(reviewingPayoutRequest.payoutAmount).toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                      })}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Disburse To</span>
+                    <strong className="text-slate-900">
+                      {reviewingPayoutRequest.destination === "SAVINGS"
+                        ? `Savings (${reviewingPayoutRequest.savingsAccountNumber || "Linked"})`
+                        : reviewingPayoutRequest.cashAccountLabel || "Cash Desk"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Requested By (Maker)</span>
+                    <strong className="text-slate-900">{reviewingPayoutRequest.makerName}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Submitted At</span>
+                    <strong className="text-slate-900">
+                      {new Date(reviewingPayoutRequest.requestedAt).toLocaleString("en-IN", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </strong>
+                  </div>
+                </div>
+
+                {!isPending && (
+                  <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Reviewed By (Checker):</span>
+                      <strong className="text-slate-900">
+                        {reviewingPayoutRequest.checkerName || "-"}
+                      </strong>
+                    </div>
+                    {reviewingPayoutRequest.reviewedAt && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Reviewed At:</span>
+                        <strong className="text-slate-900">
+                          {new Date(reviewingPayoutRequest.reviewedAt).toLocaleString("en-IN", {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          })}
+                        </strong>
+                      </div>
+                    )}
+                    {reviewingPayoutRequest.reviewComments && (
+                      <div className="pt-1 border-t border-slate-100">
+                        <span className="text-slate-500 block mb-0.5">Comments / Reason:</span>
+                        <p className="text-slate-800">{reviewingPayoutRequest.reviewComments}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isPending && isSelfSubmitted && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                    <span>
+                      Maker-checker separation: you cannot approve or reject a maturity payout
+                      request that you submitted.
+                    </span>
+                  </div>
+                )}
+
+                {isPending && canApproveMaturityPayout && !isSelfSubmitted && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Checker Remarks / Rejection Reason
+                      </label>
+                      <textarea
+                        value={reviewComments}
+                        onChange={(e) => setReviewComments(e.target.value)}
+                        rows={2}
+                        placeholder="Optional comment for approval, or required reason (min 3 chars) to reject..."
+                        className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <Button
+                        type="button"
+                        disabled={isReviewActionLoading}
+                        onClick={handleApprovePayoutRequest}
+                        className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        {isReviewActionLoading
+                          ? "Processing..."
+                          : "Approve & Disburse Full Maturity Payout"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        disabled={isReviewActionLoading}
+                        onClick={handleRejectPayoutRequest}
+                        className="text-xs font-bold"
+                      >
+                        Reject Request
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {isPending && !canApproveMaturityPayout && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 text-xs">
+                    Waiting for an authorized checker to review and approve this disbursement.
+                  </div>
+                )}
+
+                <div className="flex justify-end pt-2 border-t border-slate-100">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setReviewingPayoutRequest(null);
+                      setReviewError(null);
+                    }}
+                    className="text-xs"
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ==================================================== */}
       {/* SCHEME MANAGEMENT MODAL */}
